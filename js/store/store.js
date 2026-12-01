@@ -7,6 +7,7 @@ import { analyse, buildJournals } from '../core/posting.js';
 import { runRecurring } from '../core/recurring.js';
 import { daysBetween } from '../core/reports.js';
 import { invoiceEmail, buildRawEmail, emailQueue } from '../core/email.js';
+import { getRate } from './rates.js';
 import { GOOGLE_CLIENT_ID } from '../config.js';
 
 export const state = {
@@ -64,7 +65,16 @@ export function closeCompany() {
 async function housekeeping() {
   if (!state.company) return;
   const probe = structuredClone(state.company);
-  if (runRecurring(probe, today(), uid) > 0) await update((c) => { runRecurring(c, today(), uid); });
+  // Dry run first, noting which day rates the due invoices want; fetch those, then run for real.
+  const wanted = new Map();
+  if (runRecurring(probe, today(), uid, (cur, date) => { wanted.set(`${cur}|${date}`, [cur, date]); }) > 0) {
+    const rates = new Map();
+    await Promise.all([...wanted].map(async ([key, [cur, date]]) => {
+      const r = await getRate(cur, state.company.settings.baseCurrency, date).catch(() => null);
+      if (r) rates.set(key, r.rate);
+    }));
+    await update((c) => { runRecurring(c, today(), uid, (cur, date) => rates.get(`${cur}|${date}`)); });
+  }
   await sendQueuedMail();
 }
 

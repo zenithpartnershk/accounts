@@ -3,6 +3,7 @@ import { state, subscribe, update } from '../store/store.js';
 import { formatAmount, toPlain, parseAmount } from '../core/money.js';
 import { TYPES } from '../core/accounts.js';
 import { uid } from '../store/schema.js';
+import { getRate } from '../store/rates.js';
 
 export { html, render, useState, useEffect, useMemo, useRef };
 
@@ -29,6 +30,57 @@ export function useRoute() {
   return r;
 }
 export const go = (path) => { location.hash = '#/' + path; };
+
+// Fetch the day's reference rate whenever currency or date changes, and hand it
+// to onRate. Returns a short note on where the rate came from (or '').
+// skipFirst: leave a saved document's own rate alone until the user changes something.
+export function useLiveRate({ from, to, date, skipFirst = false, enabled = true }, onRate) {
+  const first = useRef(true);
+  const [note, setNote] = useState('');
+  useEffect(() => {
+    const isFirst = first.current;
+    first.current = false;
+    if (!enabled || !from || !to || from === to || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) { setNote(''); return undefined; }
+    if (isFirst && skipFirst) return undefined;
+    let live = true;
+    getRate(from, to, date).then((r) => {
+      if (!live) return;
+      if (!r) { setNote('No live rate found. Type the rate in.'); return; }
+      setNote(r.note);
+      onRate(r.rate);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [from, to, date, enabled]);
+  return note;
+}
+
+// Shrink an uploaded picture in the browser and return it as a data URI small
+// enough to live inside the company file.
+export async function shrinkImage(file, { maxW = 600, maxH = 300, maxBytes = 150000 } = {}) {
+  const src = await new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(new Error('Could not read that file.'));
+    r.readAsDataURL(file);
+  });
+  const img = await new Promise((resolve, reject) => {
+    const i = new Image();
+    i.onload = () => resolve(i);
+    i.onerror = () => reject(new Error('That file is not a picture the browser can open.'));
+    i.src = src;
+  });
+  let scale = Math.min(1, maxW / img.naturalWidth, maxH / img.naturalHeight);
+  for (let tries = 0; tries < 6; tries++) {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    const out = canvas.toDataURL('image/png');
+    if (out.length * 0.75 <= maxBytes) return out;
+    scale *= 0.75;
+  }
+  throw new Error('That picture is too detailed to shrink. Try a simpler or smaller file.');
+}
 
 // ---- formatting ----
 

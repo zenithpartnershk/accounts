@@ -247,3 +247,9 @@ table.grid { width: 100%; border-collapse: collapse; font-size: 14px; }
 }
 
 .lines + p { margin-top: var(--space-4); }
+
+/* settings: logo and payment detail sets */
+.logo-row { display: flex; align-items: center; gap: var(--space-4); flex-wrap: wrap; }
+.logo-preview { max-height: 64px; max-width: 220px; background: #fff; padding: var(--space-2); border: 1px solid var(--color-divider); }
+.profile { border-top: 1px solid var(--hairline); padding-top: var(--space-3); margin-top: var(--space-3); }
+.profile .form-end { grid-column: auto; align-self: end; }

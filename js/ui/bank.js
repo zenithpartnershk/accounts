@@ -1,5 +1,5 @@
 import { html, useState, useStore, go, fmt, fmtDate, base, contactName, bankAccounts, act, toast, Money, Field, Modal, Empty, Page,
-  AccountSelect, ContactSelect, TaxSelect, unlinkBankItem } from './lib.js';
+  AccountSelect, ContactSelect, TaxSelect, unlinkBankItem, useLiveRate } from './lib.js';
 import { update, uid, today } from '../store/store.js';
 import { convert } from '../core/money.js';
 import { bankCurrency } from '../core/accounts.js';
@@ -125,6 +125,7 @@ function ReconcileCard({ line, cur }) {
   const [payFor, setPayFor] = useState(null);
   const [f, setF] = useState({ contactId: null, accountId: null, taxRateId: null, description: line.description, rate: lastBankRate(c, cur), otherId: '', otherAmount: 0 });
   const link = (co, type, id) => { co.bankLines.find((x) => x.id === line.id).matches = [{ type, id }]; };
+  const rateNote = useLiveRate({ from: cur, to: S, date: line.date }, (rate) => setF((ff) => ({ ...ff, rate })));
 
   const matchItem = (it) => act(() => update((co) => link(co, it.type, it.id)), 'Reconciled');
 
@@ -197,7 +198,7 @@ function ReconcileCard({ line, cur }) {
         <${Field} label="Who"><${ContactSelect} value=${f.contactId} onChange=${(v) => setF({ ...f, contactId: v })} /><//>
         <${Field} label="Account"><${AccountSelect} value=${f.accountId} filter=${(a) => a.type !== 'bank'} onChange=${(v) => setF({ ...f, accountId: v })} /><//>
         ${c.settings.taxRates.length > 0 && html`<${Field} label="Tax (included)"><${TaxSelect} value=${f.taxRateId} onChange=${(v) => setF({ ...f, taxRateId: v })} /><//>`}
-        ${cur !== S && html`<${Field} label=${`Rate: 1 ${cur} = ? ${S}`}><input class="num" value=${f.rate} onInput=${(e) => setF({ ...f, rate: e.target.value })} /><//>`}
+        ${cur !== S && html`<${Field} label=${`Rate: 1 ${cur} = ? ${S}`} hint=${rateNote}><input class="num" value=${f.rate} onInput=${(e) => setF({ ...f, rate: e.target.value })} /><//>`}
         <${Field} label="Description" class="wide"><input value=${f.description} onInput=${(e) => setF({ ...f, description: e.target.value })} /><//>
         <div class="form-end"><button class="primary" onClick=${create}>Save and reconcile</button></div>
       </div>`}
@@ -232,6 +233,7 @@ export function TxnModal({ bankAccountId, kind, id, onClose }) {
     taxMode: c.settings.taxRates.length ? 'inclusive' : 'none', lines: [{ description: '', qty: '1', unitPrice: 0, accountId: null, taxRateId: null }],
   });
   const exists = c.bankTxns.some((x) => x.id === t.id);
+  const rateNote = useLiveRate({ from: cur, to: S, date: t.date, skipFirst: exists }, (rate) => setT((tt) => ({ ...tt, rate })));
   const save = () => act(async () => {
     const next = { ...t, rate: cur === S ? '1' : t.rate, description: t.description || t.lines[0]?.description || '' };
     await update((co) => {
@@ -253,7 +255,7 @@ export function TxnModal({ bankAccountId, kind, id, onClose }) {
       <${Field} label="Reference"><input value=${t.reference} onInput=${(e) => setT({ ...t, reference: e.target.value })} /><//>
       <${Field} label="Amounts are"><select value=${t.taxMode} onChange=${(e) => setT({ ...t, taxMode: e.target.value })}>
         <option value="inclusive">Tax inclusive</option><option value="exclusive">Tax exclusive</option><option value="none">No tax</option></select><//>
-      ${cur !== S && html`<${Field} label=${`Rate: 1 ${cur} = ? ${S}`}><input class="num" value=${t.rate} onInput=${(e) => setT({ ...t, rate: e.target.value })} /><//>`}
+      ${cur !== S && html`<${Field} label=${`Rate: 1 ${cur} = ? ${S}`} hint=${rateNote}><input class="num" value=${t.rate} onInput=${(e) => setT({ ...t, rate: e.target.value })} /><//>`}
     </div>
     <${LinesEditor} doc=${t} set=${setT} currency=${cur} />
     <div class="modal-foot">${exists && html`<button class="danger" onClick=${remove}>Delete</button>`}<span class="grow" />
@@ -267,6 +269,7 @@ export function TransferModal({ fromId, onClose }) {
   const banks = bankAccounts();
   const [t, setT] = useState({ date: today(), fromAccountId: fromId || banks[0]?.id, toAccountId: banks.find((b) => b.id !== (fromId || banks[0]?.id))?.id, fromAmount: 0, toAmount: 0, rate: '', description: '' });
   const A = bankCurrency(c, t.fromAccountId), B = bankCurrency(c, t.toAccountId);
+  const rateNote = useLiveRate({ from: A, to: S, date: t.date, enabled: A !== S && B !== S }, (rate) => setT((tt) => ({ ...tt, rate })));
   const save = () => act(async () => {
     const toAmount = A === B ? t.fromAmount : t.toAmount;
     const baseAmount = A === S ? t.fromAmount : B === S ? toAmount : convert(t.fromAmount, A, S, t.rate || '0');
@@ -282,7 +285,7 @@ export function TransferModal({ fromId, onClose }) {
       <${Field} label="Date"><input type="date" value=${t.date} onInput=${(e) => setT({ ...t, date: e.target.value })} /><//>
       <${Field} label=${`Amount sent (${A})`}><${Money} value=${t.fromAmount} currency=${A} blankZero onChange=${(v) => setT({ ...t, fromAmount: v })} /><//>
       ${A !== B && html`<${Field} label=${`Amount received (${B})`}><${Money} value=${t.toAmount} currency=${B} blankZero onChange=${(v) => setT({ ...t, toAmount: v })} /><//>`}
-      ${A !== S && B !== S && html`<${Field} label=${`Rate: 1 ${A} = ? ${S}`}><input class="num" value=${t.rate} onInput=${(e) => setT({ ...t, rate: e.target.value })} /><//>`}
+      ${A !== S && B !== S && html`<${Field} label=${`Rate: 1 ${A} = ? ${S}`} hint=${rateNote}><input class="num" value=${t.rate} onInput=${(e) => setT({ ...t, rate: e.target.value })} /><//>`}
       <${Field} label="Description" class="wide"><input value=${t.description} onInput=${(e) => setT({ ...t, description: e.target.value })} /><//>
     </div>
     <div class="modal-foot"><button onClick=${onClose}>Cancel</button><button class="primary" onClick=${save}>Save</button></div>

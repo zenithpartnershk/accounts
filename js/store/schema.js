@@ -1,6 +1,6 @@
 import { DEFAULT_CHART } from '../core/accounts.js';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const uid = () => crypto.randomUUID();
 
@@ -29,6 +29,8 @@ export function newCompany({ name, baseCurrency = 'HKD', fyStartMonth = 1 }) {
       address: '',
       taxNumber: '',
       invoiceNotes: '',
+      logo: null,          // data URI, shrunk on upload
+      paymentProfiles: [], // { id, name, currency ('' = any), text }
     },
     accounts: DEFAULT_CHART.map(([code, accName, type, system]) => ({ id: uid(), code, name: accName, type, ...(system ? { system } : {}) })),
     contacts: [],
@@ -54,6 +56,9 @@ export function migrate(doc) {
   for (const k of ['contacts', 'invoices', 'payments', 'allocations', 'bankTxns', 'transfers', 'bankLines', 'journals', 'recurring']) {
     doc[k] ||= [];
   }
+  // v2: logo and payment detail sets
+  doc.settings.paymentProfiles ||= [];
+  doc.settings.logo ??= null;
   doc.schemaVersion = SCHEMA_VERSION;
   return doc;
 }

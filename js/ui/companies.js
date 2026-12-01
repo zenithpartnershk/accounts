@@ -1,4 +1,4 @@
-import { html, useState, useEffect, useStore, go, fmtDate, base, act, download, Field, Page, Empty, CurrencySelect } from './lib.js';
+import { html, useState, useEffect, useStore, go, fmtDate, base, act, download, Field, Page, Empty, CurrencySelect, CURRENCIES, shrinkImage } from './lib.js';
 import { state, update, uid, openCompany, createCompany, importCompany, removeCompany, clientId, setClientId, connectDrive, disconnectDrive,
   listRemote, openRemote, mailEnabled, canSendMail } from '../store/store.js';
 import { DEFAULT_EMAIL } from '../core/email.js';
@@ -72,9 +72,10 @@ export function Companies() {
 export function Settings() {
   const s = useStore();
   const c = s.company;
-  const [f, setF] = useState(() => structuredClone({ name: c.name, ...c.settings, email: { ...DEFAULT_EMAIL, bccSelf: '', ...(c.settings.email || {}) } }));
+  const [f, setF] = useState(() => structuredClone({ name: c.name, logo: null, paymentProfiles: [], ...c.settings, email: { ...DEFAULT_EMAIL, bccSelf: '', ...(c.settings.email || {}) } }));
   const [cid, setCid] = useState(clientId());
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const setProfile = (i, patch) => setF({ ...f, paymentProfiles: f.paymentProfiles.map((p, k) => (k === i ? { ...p, ...patch } : p)) });
   const setRate = (i, patch) => setF({ ...f, taxRates: f.taxRates.map((t, k) => (k === i ? { ...t, ...patch } : t)) });
   const rateUsed = (id) => c.invoices.some((i) => i.lines.some((l) => l.taxRateId === id)) || c.bankTxns.some((t) => t.lines.some((l) => l.taxRateId === id))
     || c.recurring.some((r) => r.template.lines.some((l) => l.taxRateId === id));
@@ -88,6 +89,7 @@ export function Settings() {
     settings.paymentTermsDays = Math.max(0, Math.round(+settings.paymentTermsDays) || 0);
     settings.fyStartMonth = +settings.fyStartMonth;
     settings.lockDate = settings.lockDate || null;
+    for (const p of settings.paymentProfiles) if (!p.name.trim() || !p.text.trim()) throw new Error('Each set of payment details needs a name and some text.');
     await update((d) => { d.name = name.trim(); d.settings = settings; });
   }, 'Settings saved');
 
@@ -98,8 +100,28 @@ export function Settings() {
       <${Field} label="Tax number"><input value=${f.taxNumber} onInput=${set('taxNumber')} /><//>
       <${Field} label="Home currency"><input value=${f.baseCurrency} disabled /><//>
       <${Field} label="Address (shown on invoices)" class="wide"><textarea rows="3" value=${f.address} onInput=${set('address')} /><//>
-      <${Field} label="Invoice footer (payment details, terms)" class="wide"><textarea rows="3" value=${f.invoiceNotes} onInput=${set('invoiceNotes')} /><//>
+      <${Field} label="Terms and footer (shown at the bottom of invoices)" class="wide"><textarea rows="3" value=${f.invoiceNotes} onInput=${set('invoiceNotes')} /><//>
+      <div class="field wide"><span class="label">Logo (shown on invoices and invoice emails)</span>
+        <div class="logo-row">
+          ${f.logo && html`<img class="logo-preview" src=${f.logo} alt="Company logo" />`}
+          <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" aria-label="Choose logo"
+            onChange=${(e) => e.target.files[0] && act(async () => { setF({ ...f, logo: await shrinkImage(e.target.files[0]) }); }, 'Logo ready. Save settings to keep it.')} />
+          ${f.logo && html`<button onClick=${() => setF({ ...f, logo: null })}>Remove logo</button>`}
+        </div>
+        <span class="hint">PNG with a clear background works best. It is shrunk to fit and stored inside the company file.</span></div>
     </div></div>
+
+    <div class="card"><div class="card-head"><h3>Payment details</h3>
+        <button onClick=${() => setF({ ...f, paymentProfiles: [...f.paymentProfiles, { id: uid(), name: '', currency: '', text: '' }] })}>Add payment details</button></div>
+      <p class="muted">Bank accounts and other ways to pay you. A new invoice picks the set for its currency; you can switch or edit it on each invoice.</p>
+      ${f.paymentProfiles.map((p, i) => html`<div class="form-grid profile" key=${p.id}>
+        <${Field} label="Name (for you)"><input value=${p.name} placeholder="e.g. HKD bank" onInput=${(e) => setProfile(i, { name: e.target.value })} /><//>
+        <${Field} label="Use for currency"><select value=${p.currency} onChange=${(e) => setProfile(i, { currency: e.target.value })}>
+          <option value="">Any currency</option>${CURRENCIES.map((cur) => html`<option value=${cur}>${cur}</option>`)}</select><//>
+        <div class="form-end"><button class="danger" onClick=${() => setF({ ...f, paymentProfiles: f.paymentProfiles.filter((_, k) => k !== i) })}>Remove</button></div>
+        <${Field} label="Shown on the invoice" class="wide"><textarea rows="4" value=${p.text} placeholder=${'Bank: \nAccount name: \nAccount number: \nSWIFT: '} onInput=${(e) => setProfile(i, { text: e.target.value })} /><//>
+      </div>`)}
+    </div>
 
     <div class="card"><h3>Books</h3><div class="form-grid">
       <${Field} label="Financial year starts"><select value=${f.fyStartMonth} onChange=${set('fyStartMonth')}>${MONTHS.map((m, i) => html`<option value=${i + 1}>${m}</option>`)}</select><//>

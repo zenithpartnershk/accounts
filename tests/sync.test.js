@@ -145,3 +145,98 @@ test('email: only fresh, approved, unsent invoices with an address go out by the
   assert.deepEqual(q.auto.map((d) => d.inv.id), ['a']);
   assert.deepEqual(q.held.map((d) => d.inv.id).sort(), ['b', 'c']);
 });
+
+// ---- rates, logo, payment details ----
+import { getRate } from '../js/store/rates.js';
+import { runRecurring as runRec, pickPaymentProfile } from '../js/core/recurring.js';
+import { migrate as migrateDoc } from '../js/store/schema.js';
+
+function rateDeps(replies, today = '2026-12-01') {
+  const calls = [], store = new Map();
+  return {
+    calls, store,
+    fetchJson: async (url) => { calls.push(url); const hit = Object.entries(replies).find(([k]) => url.includes(k)); if (!hit) throw new Error('blocked'); return hit[1]; },
+    cache: { get: async (k) => store.get(k), set: async (k, v) => { store.set(k, v); } },
+    today: () => today,
+  };
+}
+
+test('rates: dated rate, cached after the first fetch', async () => {
+  const d = rateDeps({ 'frankfurter.dev/v1/2026-11-27?base=USD': { base: 'USD', date: '2026-11-27', rates: { HKD: 7.7812, EUR: 0.9 } } });
+  const r = await getRate('USD', 'HKD', '2026-11-27', d);
+  assert.equal(r.rate, '7.7812');
+  assert.match(r.note, /European Central Bank rate for 2026-11-27/);
+  await getRate('USD', 'EUR', '2026-11-27', d);
+  assert.equal(d.calls.length, 1);
+  assert.deepEqual(await getRate('HKD', 'HKD', '2026-11-27', d), { rate: '1', date: '2026-11-27', source: '', note: '' });
+});
+
+test('rates: second address, wider source for missing currencies, and total failure', async () => {
+  const d = rateDeps({ 'frankfurter.app/latest?from=USD': { rates: { HKD: 7.8 }, date: '2026-11-30' } });
+  assert.equal((await getRate('USD', 'HKD', '2026-12-01', d)).rate, '7.8');
+
+  const e = rateDeps({
+    'frankfurter.dev/v1/2026-11-20?base=USD': { date: '2026-11-20', rates: { HKD: 7.78 } },
+    'open.er-api.com/v6/latest/USD': { result: 'success', time_last_update_unix: 1796083200, rates: { HKD: 7.79, AED: 3.6725 } },
+  });
+  const aed = await getRate('USD', 'AED', '2026-11-20', e);
+  assert.equal(aed.rate, '3.6725');
+  assert.match(aed.note, /latest rate .* none found for 2026-11-20/);
+  assert.equal((await getRate('USD', 'HKD', '2026-11-20', e)).rate, '7.78'); // dated source still wins where it has the currency
+
+  assert.equal(await getRate('USD', 'HKD', '2026-11-27', rateDeps({})), null);
+  const future = rateDeps({ 'frankfurter.dev/v1/latest?base=USD': { date: '2026-12-01', rates: { HKD: 7.77 } } });
+  assert.equal((await getRate('USD', 'HKD', '2027-03-01', future)).rate, '7.77');
+});
+
+test('repeating invoice: day rate, payment details by currency', () => {
+  const c = newCompany({ name: 'Co', baseCurrency: 'HKD' });
+  c.contacts.push({ id: 'k', name: 'Client' });
+  c.settings.paymentProfiles = [{ id: 'any', name: 'HKD bank', currency: '', text: 'HSBC 123' }, { id: 'usd', name: 'USD bank', currency: 'USD', text: 'Citi 999' }];
+  assert.equal(pickPaymentProfile(c, 'USD').id, 'usd');
+  assert.equal(pickPaymentProfile(c, 'EUR').id, 'any');
+  const sales = c.accounts.find((a) => a.code === '4000').id;
+  const tpl = (o) => ({ kind: 'sale', contactId: 'k', currency: 'USD', rate: '7.8', taxMode: 'none', dueDays: 7, reference: '', lines: [{ description: 'R', qty: '1', unitPrice: 100000, accountId: sales }], ...o });
+  c.recurring.push({ id: 'live', active: true, unit: 'month', every: 1, nextDate: '2026-11-01', anchorDay: 1, createAs: 'approved', template: tpl({}) });
+  c.recurring.push({ id: 'fixed', active: true, unit: 'month', every: 1, nextDate: '2026-11-01', anchorDay: 1, createAs: 'approved', template: tpl({ rateMode: 'fixed', paymentProfileId: 'none' }) });
+  c.recurring.push({ id: 'bill', active: true, unit: 'month', every: 1, nextDate: '2026-11-01', anchorDay: 1, createAs: 'draft', template: tpl({ kind: 'bill' }) });
+  let n = 0;
+  runRec(c, '2026-11-15', () => 'x' + ++n, (cur, date) => (cur === 'USD' && date === '2026-11-01' ? '7.7701' : undefined));
+  const [live, fixed, bill] = c.invoices;
+  assert.equal(live.rate, '7.7701');
+  assert.equal(live.paymentDetails, 'Citi 999');
+  assert.equal(fixed.rate, '7.8');
+  assert.equal(fixed.paymentDetails, undefined);
+  assert.equal(bill.paymentDetails, undefined);
+});
+
+test('invoice shows logo and payment details; email carries the logo inline', () => {
+  const c = mailCompany();
+  c.settings.logo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
+  c.invoices[0].paymentDetails = 'Bank: HSBC\nAccount: 123-456 <b>';
+  const d = analyse(c).docs.get('a');
+  const page = invoiceHtml(c, d);
+  assert.ok(page.includes('<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="'));
+  assert.ok(page.includes('Payment details'));
+  assert.ok(page.includes('Bank: HSBC<br>Account: 123-456 &lt;b&gt;'));
+  const mail = invoiceEmail(c, d);
+  assert.ok(mail.html.includes('src="cid:logo"') && !mail.html.includes('data:image'));
+  const text = Buffer.from(buildRawEmail(mail), 'base64url').toString('utf8');
+  const boundary = /boundary="([^"]+)"/.exec(text)[1];
+  const parts = text.split('--' + boundary);
+  assert.equal(parts.length, 4); // preamble, html, image, closing
+  assert.match(parts[2], /Content-Type: image\/png[\s\S]*Content-ID: <logo>[\s\S]*iVBORw0KGgoAAAANSUhEUg==/);
+  assert.ok(Buffer.from(parts[1].split('\r\n\r\n')[1].replace(/\r\n/g, ''), 'base64').toString('utf8').includes('cid:logo'));
+  // credit notes carry no payment box
+  c.invoices[0].credit = true;
+  assert.ok(!invoiceHtml(c, analyse(c).docs.get('a')).includes('Payment details'));
+});
+
+test('schema: version 1 files gain the new settings', () => {
+  const old = newCompany({ name: 'Old' });
+  old.schemaVersion = 1; delete old.settings.paymentProfiles; delete old.settings.logo;
+  const up = migrateDoc(old);
+  assert.equal(up.schemaVersion, 2);
+  assert.deepEqual(up.settings.paymentProfiles, []);
+  assert.equal(up.settings.logo, null);
+});

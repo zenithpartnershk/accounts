@@ -26,12 +26,21 @@ export function fillPlaceholders(text, date) {
   return String(text || '').replace(/\[month\]/gi, MONTHS[+date.slice(5, 7) - 1]).replace(/\[year\]/gi, date.slice(0, 4));
 }
 
+// The saved payment details that fit a currency: an exact currency match first,
+// then a set marked for any currency.
+export function pickPaymentProfile(company, currency) {
+  const list = company.settings.paymentProfiles || [];
+  return list.find((p) => p.currency === currency) || list.find((p) => !p.currency) || null;
+}
+
 const MAX_PER_RUN = 60;
 
 // Create every invoice that has fallen due up to `today`. There is no server,
 // so this runs when the company is opened. Safe to run again: each rule's
 // nextDate moves on as invoices are made. Returns how many were created.
-export function runRecurring(company, today, uid) {
+// rateFor(currency, date) may return that day's rate for rules set to use it;
+// when it returns nothing the rule's own rate is used.
+export function runRecurring(company, today, uid, rateFor = () => undefined) {
   let made = 0;
   for (const r of company.recurring) {
     let guard = 0;
@@ -39,13 +48,18 @@ export function runRecurring(company, today, uid) {
       if (r.endDate && r.nextDate > r.endDate) { r.active = false; break; }
       const t = r.template, date = r.nextDate;
       const locked = company.settings.lockDate && date <= company.settings.lockDate;
+      const foreign = t.currency !== company.settings.baseCurrency;
+      const rate = (foreign && t.rateMode !== 'fixed' && rateFor(t.currency, date)) || t.rate;
+      const profile = t.kind !== 'sale' || t.paymentProfileId === 'none' ? null
+        : (company.settings.paymentProfiles || []).find((p) => p.id === t.paymentProfileId) || pickPaymentProfile(company, t.currency);
       company.invoices.push({
         id: uid(), kind: t.kind, credit: false, recurringId: r.id,
         number: t.kind === 'sale' ? takeNumber(company, false) : '',
         contactId: t.contactId, date, dueDate: addDays(date, t.dueDays ?? 0),
-        currency: t.currency, rate: t.rate, taxMode: t.taxMode, reference: fillPlaceholders(t.reference, date),
+        currency: t.currency, rate, taxMode: t.taxMode, reference: fillPlaceholders(t.reference, date),
         status: locked ? 'draft' : r.createAs,
         ...(r.autoEmail && t.kind === 'sale' ? { emailPending: true } : {}),
+        ...(profile ? { paymentProfileId: profile.id, paymentDetails: profile.text } : {}),
         lines: t.lines.map((l) => ({ ...l, description: fillPlaceholders(l.description, date) })),
       });
       made++;
