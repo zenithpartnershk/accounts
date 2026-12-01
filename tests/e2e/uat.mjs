@@ -1,0 +1,759 @@
+// User acceptance run: drives every feature area in a real browser, one named
+// step at a time. A failed step is recorded and the run carries on, so one run
+// shows everything that is broken. Google and the rate service are stand-ins.
+// Usage: node tests/e2e/uat.mjs   (SHOTS=dir saves a screenshot per failure)
+import { createRequire } from 'node:module';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize } from 'node:path';
+import assert from 'node:assert/strict';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const root = new URL('../../', import.meta.url).pathname;
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.woff2': 'font/woff2' };
+const server = createServer(async (req, res) => {
+  try {
+    const path = normalize(decodeURIComponent(req.url.split('?')[0])).replace(/^(\.\.[/\\])+/, '');
+    const file = join(root, path === '/' ? 'index.html' : path);
+    const body = await readFile(file);
+    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' });
+    res.end(body);
+  } catch { res.writeHead(404); res.end(); }
+});
+await new Promise((r) => server.listen(0, r));
+const url = `http://localhost:${server.address().port}/`;
+const shots = process.env.SHOTS;
+
+const browser = await chromium.launch();
+const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+const page = await context.newPage();
+page.setDefaultTimeout(8000);
+const errors = [];
+page.on('pageerror', (e) => errors.push(e.message));
+page.on('console', (m) => m.type() === 'error' && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
+let promptText = '', lastDialog = '';
+page.on('dialog', (d) => { lastDialog = d.message(); d.accept(promptText); });
+
+// ---- stand-ins for outside services ----
+await page.route(/frankfurter\.(dev|app)|open\.er-api\.com/, (route) =>
+  route.fulfill({ contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ base: 'USD', date: '2026-11-30', rates: { HKD: 7.8, EUR: 0.9 } }) }));
+
+// Google sign-in script: hands out a token straight away.
+await page.route('https://accounts.google.com/gsi/client', (route) => route.fulfill({ contentType: 'text/javascript', body: `
+  window.google = { accounts: { oauth2: {
+    initTokenClient(cfg) { return { callback: cfg.callback, requestAccessToken() { setTimeout(() => this.callback({ access_token: 'tok', expires_in: 3600, scope: cfg.scope }), 0); } }; },
+    hasGrantedAllScopes: (r, s) => r.scope.includes(s), revoke() {},
+  } } };` }));
+
+// A tiny Google Drive.
+const drive = { files: new Map(), n: 0, mail: [], fetched: [] };
+const put = (f) => { f.headRevisionId = 'rev' + ++drive.n; f.modifiedTime = new Date().toISOString(); drive.files.set(f.id, f); return f; };
+const pub = (f) => ({ id: f.id, name: f.name, headRevisionId: f.headRevisionId, modifiedTime: f.modifiedTime, trashed: false, appProperties: f.appProperties || {} });
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+function parts(req) {
+  const buf = req.postDataBuffer();
+  const b = /boundary=(.+)$/.exec(req.headers()['content-type'])[1];
+  const text = buf.toString('latin1');
+  const segs = text.split('--' + b).slice(1, -1).map((s) => s.replace(/^\r\n/, '').replace(/\r\n$/, ''));
+  const body = (s) => s.slice(s.indexOf('\r\n\r\n') + 4);
+  return { meta: JSON.parse(Buffer.from(body(segs[0]), 'latin1').toString('utf8')), data: Buffer.from(body(segs[1]), 'latin1') };
+}
+await page.route(/https:\/\/www\.googleapis\.com\/.*/, async (route) => {
+  const req = route.request(), u = new URL(req.url()), method = req.method();
+  const json = (o, status = 200) => route.fulfill({ status, headers: CORS, contentType: 'application/json', body: JSON.stringify(o) });
+  if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+  if (req.headers().authorization !== 'Bearer tok') return json({ error: 'auth' }, 401);
+  const id = /\/files\/([^/?]+)/.exec(u.pathname)?.[1];
+  if (u.pathname === '/drive/v3/files' && method === 'GET') {
+    const q = u.searchParams.get('q');
+    const name = /name='((?:[^'\\]|\\.)*)'/.exec(q)?.[1], parent = /'([^']+)' in parents/.exec(q)?.[1], folder = /mimeType='application\/vnd.google-apps.folder'/.test(q);
+    return json({ files: [...drive.files.values()].filter((f) => (!name || f.name === name) && (!parent || f.parent === parent) && !!f.folder === folder).map(pub) });
+  }
+  if (u.pathname === '/drive/v3/files' && method === 'POST') { const m = req.postDataJSON(); return json(pub(put({ id: 'd' + ++drive.n, name: m.name, parent: m.parents[0], folder: true }))); }
+  if (u.pathname === '/upload/drive/v3/files' && method === 'POST') { const { meta, data } = parts(req); return json(pub(put({ id: 'f' + ++drive.n, name: meta.name, parent: meta.parents[0], mime: meta.mimeType, appProperties: meta.appProperties, data }))); }
+  if (u.pathname.startsWith('/upload/drive/v3/files/') && method === 'PATCH') { const { meta, data } = parts(req); return json(pub(put({ ...drive.files.get(id), name: meta.name, data }))); }
+  if (u.pathname.endsWith('/copy')) { const m = req.postDataJSON(); return json(pub(put({ ...drive.files.get(id), id: 'c' + ++drive.n, name: m.name, parent: m.parents[0], appProperties: {} }))); }
+  if (id && method === 'GET') {
+    const f = drive.files.get(id);
+    if (!f) return json({ error: 'gone' }, 404);
+    if (u.searchParams.get('alt') === 'media') drive.fetched.push(id);
+    if (u.searchParams.get('alt') === 'media') return route.fulfill({ headers: CORS, contentType: f.mime || 'application/json', body: f.data });
+    return json(pub(f));
+  }
+  return json({ error: 'unhandled ' + method + ' ' + u.pathname }, 500);
+});
+await page.route('https://gmail.googleapis.com/**', (route) => {
+  if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+  drive.mail.push(Buffer.from(route.request().postDataJSON().raw, 'base64url').toString('utf8'));
+  return route.fulfill({ headers: CORS, contentType: 'application/json', body: '{"id":"m1"}' });
+});
+
+// ---- helpers ----
+const results = [];
+async function step(name, fn) {
+  const before = errors.length;
+  try {
+    await fn();
+    if (errors.length > before) throw new Error('console error: ' + errors.slice(before).join(' | '));
+    results.push({ name, ok: true });
+  } catch (e) {
+    results.push({ name, ok: false, why: String(e.message || e).split('\n').slice(0, 30).join(' ') });
+    if (shots) await page.screenshot({ path: `${shots}/uat-${results.length}.png`, fullPage: true }).catch(() => {});
+    await page.keyboard.press('Escape').catch(() => {}); // close any open dialog so the next step starts clean
+  }
+}
+const go = async (hash) => { await page.goto(url + '#/' + hash); await page.locator('.page h1').first().waitFor(); };
+const field = (label, scope = page) => scope.locator('label.field', { has: page.locator('.label', { hasText: new RegExp(`^${label}`) }) }).locator('input, select, textarea').first();
+const dialog = () => page.getByRole('dialog');
+const toast = (text) => page.locator('.toast', { hasText: text }).last().waitFor();
+const errorToast = (text) => page.locator('.toast.error', { hasText: text }).last().waitFor();
+const line = (i) => page.locator('.lines-table tbody tr').nth(i);
+async function fillLine(i, { desc, qty, price, account, tax }) {
+  if (desc !== undefined) await line(i).locator('input').nth(0).fill(desc);
+  if (qty !== undefined) await line(i).locator('input').nth(1).fill(qty);
+  if (price !== undefined) { await line(i).locator('input').nth(2).fill(price); await line(i).locator('input').nth(2).blur(); }
+  if (account) await line(i).locator('select').nth(0).selectOption({ label: account });
+  if (tax) await line(i).locator('select').nth(1).selectOption({ label: tax });
+}
+const totalText = () => page.locator('.totals').innerText();
+const reportText = async (name) => { await go('reports/' + name); return page.locator('.report-table').innerText(); };
+const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const TODAY = iso(new Date());
+const daysAgo = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return iso(d); };
+async function newDoc(path, { contact, date, lines, currency, taxMode }) {
+  await go(path);
+  if (contact) {
+    const sel = field(path.startsWith('sales') ? 'To' : 'From');
+    if (await sel.locator('option', { hasText: new RegExp(`^${contact}$`) }).count()) await sel.selectOption({ label: contact });
+    else { promptText = contact; await sel.selectOption('+'); await page.waitForFunction((c) => [...document.querySelectorAll('label.field select')].some((s) => s.selectedOptions[0]?.textContent === c), contact); }
+  }
+  if (date) await field('Date').fill(date);
+  if (currency) await field('Currency').selectOption(currency);
+  if (taxMode) await field('Amounts are').selectOption(taxMode);
+  for (let i = 0; i < lines.length; i++) {
+    if (i > 0) await page.getByRole('button', { name: 'Add line' }).click();
+    await fillLine(i, lines[i]);
+  }
+}
+const approve = async () => { await page.getByRole('button', { name: 'Approve' }).click(); await toast('Approved'); };
+const docNumber = async () => { await page.locator('.page h1', { hasText: /[A-Z]+-\d+/ }).waitFor(); return (await page.locator('.page h1').innerText()).match(/([A-Z]+-\d+)/)?.[1]; };
+
+try {
+  await page.goto(url);
+
+  // ============ setup ============
+  await step('Create company with April year start', async () => {
+    await field('Name').fill('UAT Co');
+    await field('Financial year starts').selectOption('4');
+    await page.getByRole('button', { name: 'Create company' }).click();
+    await page.getByRole('heading', { name: 'UAT Co' }).waitFor();
+    assert.equal(await page.locator('.chart-empty').count(), 8); // empty company: every chart says so
+  });
+
+  await step('Settings: tax rate, company details, numbering', async () => {
+    await go('settings');
+    await page.getByRole('button', { name: 'Add tax rate' }).click();
+    const row = page.locator('.card', { hasText: 'Tax rates' }).locator('tbody tr').first();
+    await row.locator('input').nth(0).fill('GST');
+    await row.locator('input').nth(1).fill('10');
+    await field('Address').fill('1 Test Road\nHong Kong');
+    await field('Invoice prefix').fill('UAT-');
+    await field('Next invoice number').fill('100');
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await toast('Settings saved');
+  });
+
+  await step('Settings: bad tax rate is refused', async () => {
+    await page.getByRole('button', { name: 'Add tax rate' }).click();
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await errorToast('Each tax rate needs a name');
+    await go('dashboard'); await go('settings'); // discard the unsaved row
+    assert.equal(await page.locator('.card', { hasText: 'Tax rates' }).locator('tbody tr').count(), 1);
+  });
+
+  await step('Bank accounts in two currencies', async () => {
+    for (const [name, cur] of [['HKD Main', 'HKD'], ['USD Account', 'USD']]) {
+      await go('bank');
+      await page.getByRole('button', { name: 'Add bank account' }).click();
+      await field('Name', dialog()).fill(name);
+      await field('Currency', dialog()).selectOption(cur);
+      await dialog().getByRole('button', { name: 'Save' }).click();
+      await page.locator('.tile', { hasText: name }).waitFor();
+    }
+  });
+
+  // ============ invoices ============
+  let inv1;
+  await step('Tax-exclusive invoice: totals, number from settings', async () => {
+    await newDoc('sales/new', { contact: 'Client One', date: daysAgo(40), lines: [
+      { desc: 'Design', qty: '2', price: '400', account: '4000 Sales', tax: 'GST 10%' },
+      { desc: 'Hosting', qty: '1', price: '200', account: '4100 Other Revenue', tax: 'GST 10%' }] });
+    assert.match(await totalText(), /Subtotal\s+1,000\.00[\s\S]*Tax\s+100\.00[\s\S]*Total HKD\s+1,100\.00/);
+    await approve();
+    inv1 = await docNumber();
+    assert.equal(inv1, 'UAT-0100');
+  });
+
+  await step('Print view shows tax line and address', async () => {
+    await page.getByRole('button', { name: 'Print / PDF' }).click();
+    const sheet = await page.locator('.sheet').innerText();
+    assert.match(sheet, /UAT Co[\s\S]*1 Test Road/);
+    assert.match(sheet, /GST 10%\s+100\.00/);
+    assert.match(sheet, /Total HKD\s+1,100\.00/);
+  });
+
+  await step('Part payments, then removing one', async () => {
+    await go('sales');
+    await page.locator('tr', { hasText: inv1 }).click();
+    for (const amt of ['400', '700']) {
+      await page.getByRole('button', { name: 'Record payment' }).click();
+      await field('Amount \\(HKD\\)', dialog()).fill(amt);
+      await field('Amount \\(HKD\\)', dialog()).blur();
+      await dialog().getByRole('button', { name: 'Save' }).click();
+      await toast('Recorded');
+      await dialog().waitFor({ state: 'detached' });
+    }
+    await page.locator('.page-head .badge', { hasText: 'Paid' }).waitFor();
+    await page.locator('.card', { hasText: 'Payments' }).locator('button.icon').last().click();
+    await page.locator('.page-head .badge', { hasText: 'Overdue' }).waitFor(); // part paid and past due
+    assert.match(await page.locator('.owing').innerText(), /700\.00/);
+  });
+
+  await step('Overpayment is refused', async () => {
+    await page.getByRole('button', { name: 'Record payment' }).click();
+    await field('Amount \\(HKD\\)', dialog()).fill('701');
+    await field('Amount \\(HKD\\)', dialog()).blur();
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await errorToast('more than the amount owing');
+    await dialog().getByRole('button', { name: 'Cancel' }).click();
+  });
+
+  await step('Credit note applied to the invoice', async () => {
+    await newDoc('sales/newcredit', { contact: 'Client One', date: daysAgo(30), lines: [{ desc: 'Goodwill', qty: '1', price: '200', account: '4000 Sales' }], taxMode: 'none' });
+    await approve();
+    assert.match(await docNumber(), /^CN-/);
+    await go('sales');
+    await page.locator('tr', { hasText: inv1 }).click();
+    await page.getByRole('button', { name: 'Apply credit' }).click();
+    await dialog().getByRole('button', { name: 'Apply' }).click();
+    await toast('Credit applied');
+    await page.waitForFunction(() => /500\.00/.test(document.querySelector('.owing')?.textContent || ''));
+    await go('sales');
+    await page.locator('tr', { hasText: 'CN-0001' }).getByText('Paid').waitFor();
+  });
+
+  await step('Void is blocked while payments exist; an editable approved invoice cannot drop below what is paid', async () => {
+    await go('sales');
+    await page.locator('tr', { hasText: inv1 }).click();
+    await page.getByRole('button', { name: 'Void' }).click();
+    await errorToast('Remove payments and credits first');
+    await fillLine(0, { price: '10' });
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await errorToast('less than what has already been paid');
+  });
+
+  await step('Tax-inclusive invoice, copy, void, delete draft', async () => {
+    await newDoc('sales/new', { contact: 'Client Two', date: daysAgo(5), taxMode: 'inclusive', lines: [{ desc: 'Workshop', qty: '1', price: '110', account: '4000 Sales', tax: 'GST 10%' }] });
+    assert.match(await totalText(), /Subtotal\s+100\.00[\s\S]*Tax \(included\)\s+10\.00[\s\S]*Total HKD\s+110\.00/);
+    await approve();
+    const n = await docNumber();
+    await page.getByRole('button', { name: 'Copy' }).click();
+    await toast('Copied as a new draft');
+    await page.getByRole('heading', { name: /^Invoice\s*Draft/ }).waitFor();
+    await page.getByRole('button', { name: 'Delete' }).click();
+    await page.getByRole('heading', { name: 'Invoices', exact: true }).waitFor();
+    await page.locator('tr', { hasText: n }).click();
+    await page.getByRole('button', { name: 'Void' }).click();
+    await page.locator('.page-head .badge', { hasText: 'Void' }).waitFor();
+    assert.ok(await field('Date').isDisabled());
+  });
+
+  await step('Approve needs a contact, a line account and a valid rate', async () => {
+    await go('sales/new');
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await errorToast('Pick a contact');
+    await field('To').selectOption({ label: 'Client One' });
+    await fillLine(0, { desc: 'x', price: '5' });
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await errorToast('Every line needs an account');
+    await field('Currency').selectOption('USD');
+    await page.waitForFunction(() => [...document.querySelectorAll('label.field')].some((l) => /^Rate/.test(l.textContent) && l.querySelector('input').value === '7.8'));
+    await field('Rate').fill('0');
+    await fillLine(0, { account: '4000 Sales' });
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await errorToast('Exchange rate must be above zero');
+  });
+
+  // ============ bills and foreign currency ============
+  await step('USD bill paid from the USD account at a different rate books an exchange gain', async () => {
+    await newDoc('bills/new', { contact: 'US Vendor', date: daysAgo(20), currency: 'USD', lines: [{ desc: 'Licence', qty: '1', price: '100', account: '6350 Software and Subscriptions' }], taxMode: 'none' });
+    await page.waitForFunction(() => [...document.querySelectorAll('label.field')].some((l) => /^Rate/.test(l.textContent) && l.querySelector('input').value === '7.8'));
+    await approve();
+    await page.getByRole('button', { name: 'Record payment' }).click();
+    await field('Bank account', dialog()).selectOption({ label: 'USD Account (USD)' });
+    await field('Rate today', dialog()).fill('7.7');
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await toast('Recorded');
+    await page.locator('.page-head .badge', { hasText: 'Paid' }).waitFor();
+    const pnl = await reportText('pnl');
+    assert.match(pnl, /Software and Subscriptions\s+780\.00/);
+    assert.match(pnl, /Foreign Exchange Gain or Loss\s+\(10\.00\)/); // paid 770 for a 780 debt
+  });
+
+  await step('HKD bill paid from the USD account asks for the bank amount', async () => {
+    await newDoc('bills/new', { contact: 'Local Vendor', date: daysAgo(10), lines: [{ desc: 'Printing', qty: '1', price: '780', account: '6200 Office Expenses', tax: 'GST 10%' }] });
+    await approve();
+    await page.getByRole('button', { name: 'Record payment' }).click();
+    await field('Bank account', dialog()).selectOption({ label: 'USD Account (USD)' });
+    const bankAmt = field('Amount in bank \\(USD\\)', dialog());
+    await bankAmt.fill('110');
+    await bankAmt.blur();
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await toast('Recorded');
+    await page.locator('.page-head .badge', { hasText: 'Paid' }).waitFor();
+  });
+
+  // ============ bank: spend, receive, transfer ============
+  await step('Receive money (opening balance) and multi-line spend money', async () => {
+    await go('bank'); await page.locator('.tile', { hasText: 'HKD Main' }).click();
+    await page.getByRole('button', { name: 'Receive money' }).click();
+    await field('Amounts are', dialog()).selectOption('none');
+    await dialog().locator('.lines-table tbody tr').first().locator('input').nth(0).fill('Opening balance');
+    await dialog().locator('.lines-table tbody tr').first().locator('input').nth(2).fill('50000');
+    await dialog().locator('.lines-table tbody tr').first().locator('select').first().selectOption({ label: '3200 Opening Balances' });
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await toast('Saved');
+    await dialog().waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Spend money' }).click();
+    await dialog().getByRole('button', { name: 'Add line' }).click();
+    const rows = dialog().locator('.lines-table tbody tr');
+    await rows.nth(0).locator('input').nth(0).fill('Lunch'); await rows.nth(0).locator('input').nth(2).fill('110'); await rows.nth(0).locator('select').nth(0).selectOption({ label: '6500 General Expenses' }); await rows.nth(0).locator('select').nth(1).selectOption({ label: 'GST 10%' });
+    await rows.nth(1).locator('input').nth(0).fill('Taxi'); await rows.nth(1).locator('input').nth(2).fill('90'); await rows.nth(1).locator('select').nth(0).selectOption({ label: '6400 Travel' });
+    await rows.nth(1).locator('input').nth(2).blur();
+    assert.match(await dialog().locator('.totals').innerText(), /Total HKD\s+200\.00/);
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await dialog().waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Account transactions' }).click();
+    assert.match(await page.locator('table.grid tbody tr').first().innerText(), /Lunch[\s\S]*200\.00\s+50,200\.00/); // newest first; 400 already received from Client One, plus 50,000, less 200
+  });
+
+  await step('Edit then delete a spend money entry', async () => {
+    await page.locator('table.grid tbody tr', { hasText: 'Lunch' }).click();
+    await dialog().locator('.lines-table tbody tr').nth(1).locator('input').nth(2).fill('190');
+    await dialog().locator('.lines-table tbody tr').nth(1).locator('input').nth(2).blur();
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await dialog().waitFor({ state: 'detached' });
+    await page.locator('table.grid tbody tr', { hasText: /300\.00\s*50,100\.00/ }).first().waitFor();
+    await page.locator('table.grid tbody tr', { hasText: 'Lunch' }).click();
+    await dialog().getByRole('button', { name: 'Delete' }).click();
+    await dialog().waitFor({ state: 'detached' });
+    assert.equal(await page.locator('table.grid tbody tr', { hasText: 'Lunch' }).count(), 0);
+  });
+
+  await step('Transfer HKD to USD keeps both balances right', async () => {
+    await page.getByRole('button', { name: 'Transfer', exact: true }).click();
+    await field('To', dialog()).selectOption({ label: 'USD Account (USD)' });
+    await field('Amount sent', dialog()).fill('7800'); await field('Amount sent', dialog()).blur();
+    await field('Amount received', dialog()).fill('1000'); await field('Amount received', dialog()).blur();
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await toast('Transfer saved');
+    await go('bank');
+    assert.match(await page.locator('.tile', { hasText: 'HKD Main' }).innerText(), /42,600\.00/);            // 400 + 50,000 - 7,800
+    assert.match(await page.locator('.tile', { hasText: 'USD Account' }).innerText(), /790\.00\s+USD/);      // 1,000 - 100 - 110
+  });
+
+  await step('Transfer to the same account is refused', async () => {
+    await page.getByRole('button', { name: 'Transfer money' }).click();
+    await field('To', dialog()).selectOption({ label: 'HKD Main (HKD)' });
+    await field('Amount sent', dialog()).fill('5'); await field('Amount sent', dialog()).blur();
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await errorToast('two different bank accounts');
+    await dialog().getByRole('button', { name: 'Cancel' }).click();
+  });
+
+  // ============ statement import and reconcile ============
+  await step('Import a statement with separate in/out columns and odd dates', async () => {
+    await go('bank'); await page.locator('.tile', { hasText: 'HKD Main' }).click();
+    await page.getByRole('button', { name: 'Import statement' }).click();
+    const d = new Date(); d.setDate(d.getDate() - 3);
+    const dmy = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+    await page.locator('input[type=file]').setInputFiles({ name: 's.csv', mimeType: 'text/csv', buffer: Buffer.from(
+      `Date,Details,Money out,Money in,Balance\n${dmy},"CLIENT ONE, ${inv1}",,500.00,1\n${dmy},Bank charges,25.00,,2\nnot a date,broken,1,,3\n`) });
+    await page.getByText('2 new lines').waitFor();
+    await page.getByText(/1 row skipped/).waitFor();
+    await dialog().getByRole('button', { name: 'Import', exact: true }).click();
+    await page.getByText('Reconcile (2)').waitFor();
+  });
+
+  await step('Reconcile: match to the invoice by number; code the charge with a suggested account', async () => {
+    const one = page.locator('.recon', { hasText: 'CLIENT ONE' });
+    await one.locator('.idea', { hasText: inv1 }).locator('input[type=checkbox]').check();
+    await one.getByRole('button', { name: 'Record payment received' }).click();
+    await page.getByText('Reconcile (1)').waitFor();
+    const fee = page.locator('.recon', { hasText: 'Bank charges' });
+    assert.equal(await field('Account', fee).evaluate((el) => el.selectedOptions[0].textContent), '6050 Bank Fees');
+    await fee.getByRole('button', { name: 'Save and reconcile' }).click();
+    await page.getByText('Reconcile (0)').waitFor();
+    await go('sales');
+    await page.locator('tr', { hasText: inv1 }).getByText('Paid').waitFor();
+  });
+
+  await step('Statement lines: unreconcile keeps the entry; an open line can be deleted', async () => {
+    await go('bank'); await page.locator('.tile', { hasText: 'HKD Main' }).click();
+    await page.getByRole('button', { name: 'Statement lines' }).click();
+    await page.locator('tr', { hasText: 'Bank charges' }).getByRole('button', { name: 'Unreconcile' }).click();
+    await page.locator('tr', { hasText: 'Bank charges' }).getByText('To do').waitFor();
+    await page.getByRole('button', { name: /Reconcile \(1\)/ }).click();
+    // the earlier entry is still in the books, so it is offered as a match
+    await page.locator('.recon', { hasText: 'Bank charges' }).getByText('already in books').waitFor();
+    await page.locator('.recon', { hasText: 'Bank charges' }).getByRole('button', { name: 'Match', exact: true }).last().click();
+    await page.getByText('Reconcile (0)').waitFor();
+  });
+
+  // ============ journals, lock date ============
+  await step('Manual journal must balance', async () => {
+    await go('journals/new');
+    await field('Narration').fill('Accrue audit fee');
+    const rows = page.locator('.lines-table tbody tr');
+    await rows.nth(0).locator('select').selectOption({ label: '6100 Professional Fees' });
+    await rows.nth(0).locator('input').nth(1).fill('1000'); await rows.nth(0).locator('input').nth(1).blur();
+    await rows.nth(1).locator('select').selectOption({ label: '2300 Accruals' });
+    await rows.nth(1).locator('input').nth(2).fill('900'); await rows.nth(1).locator('input').nth(2).blur();
+    await page.getByText('Out by').waitFor();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await errorToast('Debits and credits must be equal');
+    await rows.nth(1).locator('input').nth(2).fill('1000'); await rows.nth(1).locator('input').nth(2).blur();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('heading', { name: 'Manual journals' }).waitFor();
+    await page.locator('tr', { hasText: 'Accrue audit fee' }).waitFor();
+  });
+
+  await step('Lock date stops new, changed and deleted entries in the locked period', async () => {
+    await go('settings');
+    await field('Lock date').fill(daysAgo(15));
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await toast('Settings saved');
+    await newDoc('sales/new', { contact: 'Client One', date: daysAgo(16), lines: [{ desc: 'Late entry', price: '5', account: '4000 Sales' }] });
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    await errorToast('Period is locked');
+    await go('sales'); await page.locator('tr', { hasText: inv1 }).click();        // dated 40 days ago
+    await fillLine(0, { desc: 'Changed' });
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await errorToast('Period is locked');
+    await page.locator('.card', { hasText: 'Payments' }).locator('button.icon').first().click(); // a payment or credit inside the locked period
+    await errorToast('Period is locked');
+    await go('settings');
+    await field('Lock date').fill('');
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await toast('Settings saved');
+  });
+
+  // ============ repeating ============
+  await step('Weekly repeating invoice catches up as drafts and can be stopped', async () => {
+    await go('repeating/new');
+    await field('Repeat every').fill('1');
+    await page.locator('.pair select').selectOption('week');
+    await field('Next invoice date').fill(daysAgo(15));
+    await field('To').selectOption({ label: 'Client Two' });
+    await fillLine(0, { desc: 'Retainer [Month] [Year]', price: '1000', account: '4000 Sales' });
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('heading', { name: 'Repeating invoices' }).waitFor();
+    await go('sales');
+    await page.getByRole('button', { name: /^Draft/ }).click();
+    assert.equal(await page.locator('table.grid tbody tr', { hasText: 'Client Two' }).count(), 3); // 15, 8 and 1 days ago
+    assert.equal(await page.locator('table.grid tbody tr .tag', { hasText: 'repeat' }).count(), 3);
+    await go('repeating');
+    await page.locator('table.grid tbody tr').first().click();
+    await field('Status').selectOption({ label: 'Stopped' });
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.locator('table.grid .badge', { hasText: 'Stopped' }).waitFor();
+  });
+
+  // ============ lists ============
+  await step('Contacts: edit, delete guard, delete unused', async () => {
+    await go('contacts');
+    await page.locator('tr', { hasText: 'Client One' }).click();
+    await field('Email', dialog()).fill('one@example.com');
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await page.locator('tr', { hasText: 'one@example.com' }).waitFor();
+    await page.locator('tr', { hasText: 'Client One' }).click();
+    await dialog().getByRole('button', { name: 'Delete' }).click();
+    await errorToast('used on documents');
+    await dialog().getByRole('button', { name: 'Cancel' }).click();
+    await page.getByRole('button', { name: 'New contact' }).click();
+    await field('Name', dialog()).fill('Nobody');
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await page.locator('tr', { hasText: 'Nobody' }).click();
+    await dialog().getByRole('button', { name: 'Delete' }).click();
+    await page.locator('tr', { hasText: 'Nobody' }).waitFor({ state: 'detached' });
+  });
+
+  await step('Accounts: add, duplicate code refused, used account cannot be deleted but can be archived', async () => {
+    await go('accounts');
+    await page.getByRole('button', { name: 'New account' }).click();
+    await field('Code', dialog()).fill('4000');
+    await field('Name', dialog()).fill('Dup');
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await errorToast('already used');
+    await field('Code', dialog()).fill('6999');
+    await field('Name', dialog()).fill('Team Lunches');
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await page.locator('tr', { hasText: 'Team Lunches' }).waitFor();
+    await page.locator('tr', { hasText: '6050' }).click();
+    await dialog().getByRole('button', { name: 'Delete' }).click();
+    await errorToast('in use');
+    await dialog().locator('input[type=checkbox]').check();
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await page.locator('tr', { hasText: '6050' }).getByText('archived').waitFor();
+    await go('bills/new');
+    assert.equal(await line(0).locator('select').first().locator('option', { hasText: '6050 Bank Fees' }).count(), 0); // hidden from pick lists
+  });
+
+  // ============ reports ============
+  await step('Reports agree with each other', async () => {
+    const tb = await reportText('trial');
+    const [, dr, cr] = /Total\s+([\d,.]+)\s+([\d,.]+)/.exec(tb);
+    assert.equal(dr, cr);
+    const bs = await reportText('balance');
+    assert.equal(/Net assets\s+([\d,.()]+)/.exec(bs)[1], /Total equity\s+([\d,.()]+)/.exec(bs)[1]);
+    const pnl = await reportText('pnl');
+    const profit = /Net profit\s+([\d,.()]+)/.exec(pnl)[1];
+    assert.match(bs, new RegExp(`Current Year Earnings\\s+${profit.replace(/[().]/g, '\\$&')}`));
+    const tax = await reportText('tax');
+    assert.match(tax, /GST 10%\s+1,000\.00\s+100\.00/);           // sales: UAT-0100 only (the inclusive one was voided)
+    assert.match(tax, /Net tax to pay/);
+    const ar = await reportText('receivables');
+    assert.ok(!/Client One/.test(ar));                             // fully settled
+    const ap = await reportText('payables');
+    assert.match(ap, /Nothing to show|Total\s+0\.00/);
+  });
+
+  await step('Account transactions report and CSV export', async () => {
+    await go('reports/account');
+    await page.getByText('Pick an account.').waitFor();
+    await field('Account').selectOption({ label: '4000 Sales' });
+    await page.locator('.report-table .r-grand').waitFor();
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export CSV' }).click()]);
+    const csv = await readFile(await dl.path(), 'utf8');
+    assert.match(csv, /UAT Co/);
+    assert.match(csv, /Account transactions: 4000 Sales/);
+    assert.match(csv, /Closing balance/);
+  });
+
+  await step('Report period presets change the figures', async () => {
+    await go('reports/pnl');
+    const sel = field('Period');
+    await sel.selectOption({ label: 'Last financial year' });
+    await page.locator('.report-table .r-grand', { hasText: /Net profit\s*0\.00/ }).waitFor();
+    await sel.selectOption({ label: 'This financial year' });
+    await page.waitForFunction(() => !/Net profit\s+0\.00/.test(document.querySelector('.report-table .r-grand')?.innerText || ''));
+  });
+
+  // ============ backup round trip and second company ============
+  let backup;
+  await step('Export, remove, and open the backup file again', async () => {
+    await go('settings');
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export UAT Co' }).click()]);
+    backup = await readFile(await dl.path());
+    const doc = JSON.parse(backup.toString());
+    assert.equal(doc.name, 'UAT Co');
+    assert.ok(doc.invoices.length >= 6);
+    assert.ok(!backup.toString().includes('googleClientId') && !backup.toString().includes('sk-ant'));
+    await page.locator('.side .company').click();
+    await page.locator('tr', { hasText: 'UAT Co' }).getByRole('button', { name: 'Remove' }).click();
+    await page.locator('tr', { hasText: 'UAT Co' }).waitFor({ state: 'detached' });
+    await page.locator('input[type=file][accept*=json]').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: backup });
+    await page.getByRole('heading', { name: 'UAT Co' }).waitFor();
+    await go('sales');
+    await page.locator('tr', { hasText: inv1 }).waitFor();
+  });
+
+  await step('A file that is not a company is refused', async () => {
+    await page.locator('.side .company').click();
+    await page.locator('input[type=file][accept*=json]').setInputFiles({ name: 'x.json', mimeType: 'application/json', buffer: Buffer.from('{"hello":1}') });
+    await errorToast('Not a company file');
+  });
+
+  await step('Second company is separate; switching back restores the first', async () => {
+    await field('Name').fill('Other Co');
+    await field('Home currency').selectOption('USD');
+    await page.getByRole('button', { name: 'Create company' }).click();
+    await page.getByRole('heading', { name: 'Other Co' }).waitFor();
+    await go('sales');
+    await page.getByText('Nothing here yet.').waitFor();
+    await go('contacts');
+    assert.equal(await page.locator('tr', { hasText: 'Client One' }).count(), 0);
+    await page.locator('.side .company').click();
+    await page.locator('tr', { hasText: 'UAT Co' }).getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('heading', { name: 'UAT Co' }).waitFor();
+    await go('contacts');
+    await page.locator('tr', { hasText: 'Client One' }).waitFor();
+  });
+
+  // ============ Google Drive and Gmail (stand-ins) ============
+  const companyFile = () => [...drive.files.values()].find((f) => f.appProperties?.companyId && f.name === 'UAT Co.json');
+  await step('Connect Drive: company file is created in the Zenith Accounts folder', async () => {
+    await go('settings');
+    await field('Google client ID').fill('test-client.apps.googleusercontent.com');
+    await field('Google client ID').blur();
+    await page.getByRole('button', { name: 'Connect Drive and allow sending email' }).click();
+    await page.locator('.drive.saved').waitFor();
+    const folder = [...drive.files.values()].find((f) => f.folder && f.name === 'Zenith Accounts');
+    assert.ok(folder, 'folder');
+    assert.equal(companyFile().parent, folder.id);
+    assert.equal(JSON.parse(companyFile().data.toString()).name, 'UAT Co');
+  });
+
+  await step('An edit reaches Drive, with one dated backup copy first', async () => {
+    const rev = companyFile().headRevisionId;
+    await go('contacts');
+    await page.getByRole('button', { name: 'New contact' }).click();
+    await field('Name', dialog()).fill('Drive Test');
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await page.waitForFunction(() => document.querySelector('.drive.saving'), null, { timeout: 6000 });
+    await page.locator('.drive.saved').waitFor();
+    assert.notEqual(companyFile().headRevisionId, rev);
+    assert.ok(JSON.parse(companyFile().data.toString()).contacts.some((c) => c.name === 'Drive Test'));
+    const backups = [...drive.files.values()].filter((f) => f.id.startsWith('c'));
+    assert.equal(backups.length, 1);
+    assert.match(backups[0].name, new RegExp(`UAT Co ${TODAY}\\.json`));
+  });
+
+  await step('A change made elsewhere is a conflict; choosing the Drive copy replaces local', async () => {
+    const f = companyFile();
+    const remote = JSON.parse(f.data.toString());
+    remote.contacts.push({ id: 'far', name: 'Added On Phone', email: '', address: '' });
+    put({ ...f, data: Buffer.from(JSON.stringify(remote)) });
+    await page.getByRole('button', { name: 'New contact' }).click();
+    await field('Name', dialog()).fill('Added Here');
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('dialog', { name: 'Two different copies' }).waitFor({ timeout: 8000 });
+    assert.ok(!JSON.parse(companyFile().data.toString()).contacts.some((c) => c.name === 'Added Here')); // nothing overwritten
+    await page.getByRole('button', { name: 'Use the Drive copy' }).click();
+    await page.locator('tr', { hasText: 'Added On Phone' }).waitFor();
+    assert.equal(await page.locator('tr', { hasText: 'Added Here' }).count(), 0);
+  });
+
+  await step('Email an invoice through Gmail', async () => {
+    await go('sales');
+    await page.locator('tr', { hasText: inv1 }).click();
+    await page.getByRole('button', { name: 'Email', exact: true }).click();
+    await toast('Email sent');
+    assert.match(lastDialog, /one@example\.com/);
+    const raw = drive.mail.at(-1);
+    assert.match(raw, /^To: one@example\.com\r\n/);
+    assert.match(raw, new RegExp(`Subject: Invoice ${inv1} from UAT Co`));
+    assert.ok(Buffer.from(raw.split('\r\n\r\n')[1].replace(/\r\n/g, ''), 'base64').toString('utf8').includes('Hi Client One,'));
+    await page.getByText(/Emailed \d/).waitFor();
+    await page.getByRole('button', { name: 'Email again' }).waitFor();
+  });
+
+  await step('Repeating invoice set to email sends once on creation', async () => {
+    const sent = drive.mail.length;
+    await go('repeating/new');
+    await field('To').selectOption({ label: 'Client One' });
+    await field('Create as').selectOption('approved');
+    await page.locator('label.check', { hasText: 'Email each invoice' }).locator('input').check();
+    await fillLine(0, { desc: 'Monthly retainer', price: '2000', account: '4000 Sales' });
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('heading', { name: 'Repeating invoices' }).waitFor();
+    await page.locator('.side .company').click();                       // reopening the company is what runs the email queue
+    await page.locator('tr', { hasText: 'UAT Co' }).getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('heading', { name: 'UAT Co' }).waitFor();
+    await page.waitForFunction(() => true);
+    await expectMail(sent + 1);
+    assert.match(drive.mail.at(-1), /To: one@example\.com/);
+    await page.locator('.side .company').click();
+    await page.locator('tr', { hasText: 'UAT Co' }).getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('heading', { name: 'UAT Co' }).waitFor();
+    await page.waitForTimeout(600);
+    assert.equal(drive.mail.length, sent + 1, 'sent twice');
+  });
+
+  await step('Auto-email to a contact with no address is refused when the rule is saved', async () => {
+    await go('repeating/new');
+    await field('To').selectOption({ label: 'Client Two' });
+    await field('Create as').selectOption('approved');
+    await page.locator('label.check', { hasText: 'Email each invoice' }).locator('input').check();
+    await fillLine(0, { desc: 'x', price: '1', account: '4000 Sales' });
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await errorToast('no email address');
+  });
+
+  await step('Uploaded bill is saved to Drive and can be opened', async () => {
+    await go('bills');
+    const pdf = makePdf(['ZED PRINT LIMITED', 'Invoice No: ZP-77', 'Invoice Date: 14/11/2026', 'Business cards  HKD 300.00', 'Total Due  HKD 300.00']);
+    await page.locator('label.button input[type=file]').setInputFiles({ name: 'zed.pdf', mimeType: 'application/pdf', buffer: pdf });
+    await page.getByText('Read from zed.pdf on this device').waitFor({ timeout: 20000 });
+    const att = [...drive.files.values()].find((f) => f.name.endsWith('zed.pdf'));
+    assert.ok(att && att.data.equals(pdf), 'file bytes in Drive');
+    assert.equal(drive.files.get(att.parent).name, 'attachments');
+    assert.equal(await page.getByText('original file was not kept').count(), 0);
+    const [popup] = await Promise.all([context.waitForEvent('page'), page.locator('.attached button').click()]);
+    for (let i = 0; i < 40 && !drive.fetched.includes(att.id); i++) await page.waitForTimeout(100);
+    assert.ok(drive.fetched.includes(att.id), 'file fetched from Drive for viewing'); // headless Chromium cannot show a PDF tab, so check the fetch
+    await popup.close().catch(() => {});
+  });
+
+  await step('Disconnect: status shows it and edits stay local', async () => {
+    await go('settings');
+    await page.getByRole('button', { name: 'Disconnect' }).click();
+    await page.locator('.drive.signed-out').waitFor();
+    const rev = companyFile().headRevisionId;
+    await go('contacts');
+    await page.getByRole('button', { name: 'New contact' }).click();
+    await field('Name', dialog()).fill('Offline Only');
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await page.locator('tr', { hasText: 'Offline Only' }).waitFor();
+    await page.waitForTimeout(3200);
+    assert.equal(companyFile().headRevisionId, rev);
+  });
+
+  // ============ reload and layout ============
+  await step('Everything survives a reload', async () => {
+    await go('dashboard');
+    await page.reload();
+    await page.getByRole('heading', { name: 'UAT Co' }).waitFor();
+    await go('contacts');
+    await page.locator('tr', { hasText: 'Offline Only' }).waitFor();
+    const tb = await reportText('trial');
+    const [, dr, cr] = /Total\s+([\d,.]+)\s+([\d,.]+)/.exec(tb);
+    assert.equal(dr, cr);
+  });
+
+  await step('No sideways scroll on any main page at phone width', async () => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    for (const p of ['dashboard', 'sales', 'sales/new', 'bills', 'repeating', 'bank', 'contacts', 'reports', 'reports/pnl', 'reports/receivables', 'accounts', 'journals', 'settings']) {
+      await go(p);
+      const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      assert.ok(over <= 0, `${p} overflows by ${over}px`);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+  });
+} finally {
+  const failed = results.filter((r) => !r.ok);
+  for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.ok ? '' : '\n      ' + r.why}`);
+  console.log(`\n${results.length - failed.length} of ${results.length} steps passed`);
+  await browser.close();
+  server.close();
+  process.exitCode = failed.length ? 1 : 0;
+}
+
+async function expectMail(n) {
+  for (let i = 0; i < 40 && drive.mail.length < n; i++) await page.waitForTimeout(100);
+  assert.equal(drive.mail.length, n, 'emails sent');
+}
+
+function makePdf(lines) {
+  const esc = (t) => t.replace(/[\\()]/g, (c) => '\\' + c);
+  const stream = 'BT /F1 12 Tf 50 780 Td 16 TL ' + lines.map((l) => `(${esc(l)}) Tj T*`).join(' ') + ' ET';
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let out = '%PDF-1.4\n';
+  const at = objs.map((o, i) => { const pos = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return pos; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + at.map((p) => String(p).padStart(10, '0') + ' 00000 n \n').join('');
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(out, 'latin1');
+}

@@ -28,7 +28,9 @@ export function parseCsv(text) {
 
 export function toCsv(rows) {
   return rows.map((r) => r.map((v) => {
-    const s = String(v ?? '');
+    let s = String(v ?? '');
+    // A cell that a spreadsheet would run as a formula is made plain text. Plain numbers are left alone.
+    if (/^[=+\-@\t\r]/.test(s) && !/^[+-]?[\d.,]+$/.test(s)) s = "'" + s;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }).join(',')).join('\r\n');
 }

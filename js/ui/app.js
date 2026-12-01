@@ -115,7 +115,7 @@ function Screen({ route }) {
       const kind = a === 'sales' ? 'sale' : 'bill';
       if (!b) return html`<${InvoiceList} key=${kind} kind=${kind} />`;
       if (c === 'print') return html`<${InvoicePrint} kind=${kind} id=${b} />`;
-      return html`<${InvoiceEditor} key=${b} kind=${kind} id=${b} />`;
+      return html`<${InvoiceEditor} key=${kind + ':' + b} kind=${kind} id=${b} />`; // keyed by kind too: New invoice and New bill must never share a form
     }
     case 'repeating': return b ? html`<${RepeatingEditor} key=${b} id=${b} />` : html`<${RepeatingList} />`;
     case 'bank': return b ? html`<${BankAccount} key=${b} id=${b} tab=${c} />` : html`<${BankList} />`;
@@ -139,7 +139,7 @@ function App() {
   return html`<div class="shell ${helpOpen ? 'with-help' : ''}">
     <nav class="side no-print">
       <div class="brand">Zenith Accounts</div>
-      <button class="company" onClick=${() => { closeCompany(); go('companies'); }} title="Switch company">${s.company.name}<small>Switch company</small></button>
+      <button class="company" onClick=${async () => { await closeCompany(); go('companies'); }} title="Switch company">${s.company.name}<small>Switch company</small></button>
       <div class="nav">${NAV.map(([k, label]) => html`<a href=${`#/${k}`} class=${route[0] === k ? 'on' : ''}>${label}</a>`)}</div>
       <button class="help-open ${helpOpen ? 'on' : ''}" onClick=${() => setHelpOpen(!helpOpen)} aria-expanded=${helpOpen}>Ask for help</button>
       <${DriveStatus} />

@@ -155,7 +155,7 @@ export function JournalEditor({ id }) {
     go('journals');
   }, 'Saved');
   const remove = () => confirm('Delete this journal?') && act(async () => {
-    await update((c) => { checkLock(c, j.date); c.journals = c.journals.filter((x) => x.id !== j.id); });
+    await update((c) => { checkLock(c, c.journals.find((x) => x.id === j.id)?.date); c.journals = c.journals.filter((x) => x.id !== j.id); }); // the saved date, not one typed into the form
     go('journals');
   });
   return html`<${Page} title=${exists ? 'Manual journal' : 'New manual journal'} actions=${html`

@@ -70,6 +70,10 @@ export function parseAmount(str, currency) {
   let neg = false;
   if (/^\(.*\)$/.test(t)) { neg = true; t = t.slice(1, -1); }
   t = t.replace(/[^\d.,+-]/g, '');
+  // Decimal comma ("1.234,56", "12,50"): the last separator is the decimal point when
+  // both kinds are present, or when a lone comma is followed by one or two digits.
+  const lastDot = t.lastIndexOf('.'), lastComma = t.lastIndexOf(',');
+  if (lastComma > lastDot && (lastDot >= 0 || (/^[+-]?\d+,\d{1,2}$/.test(t)))) t = t.replace(/\./g, '').replace(',', '.');
   const p = parseDec(t);
   if (!p) return null;
   const d = decimals(currency);

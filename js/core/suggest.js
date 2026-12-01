@@ -2,6 +2,7 @@
 // it belongs to. Every guess carries a reason, and anything shaky is marked
 // unsure so the screen can flag it instead of acting on it.
 import { suggestAccount } from './billparse.js';
+import { hasName } from './names.js';
 
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
@@ -66,7 +67,7 @@ export function contactForLine(company, line) {
   const text = `${line.description || ''} ${line.reference || ''}`;
   const lower = text.toLowerCase();
   const byName = [...company.contacts].sort((a, b) => b.name.length - a.name.length)
-    .find((c) => c.name.trim().length >= 3 && lower.includes(c.name.trim().toLowerCase()));
+    .find((c) => hasName(lower, c.name));
   if (byName) return { contactId: byName.id, why: 'their name is in the bank line' };
 
   const guess = nameFromBankText(text);

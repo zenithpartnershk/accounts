@@ -1,4 +1,4 @@
-import { html, useState, useStore, go, fmt, fmtDate, base, contactName, bankAccounts, act, toast, Money, Field, Modal, Empty, Page,
+import { html, useState, useEffect, useStore, go, fmt, fmtDate, base, contactName, bankAccounts, act, toast, Money, Field, Modal, Empty, Page,
   AccountSelect, ContactSelect, TaxSelect, CurrencySelect, unlinkBankItem, useLiveRate } from './lib.js';
 import { update, uid, today, sendInvoiceEmail, canSendMail, importBill, openAttachment } from '../store/store.js';
 import { ACCEPT, claudeKey } from '../store/billreader.js';
@@ -114,10 +114,16 @@ const TaxModeSelect = ({ value, onChange, disabled }) => html`
     <option value="exclusive">Tax exclusive</option><option value="inclusive">Tax inclusive</option><option value="none">No tax</option>
   </select>`;
 
-const RateField = ({ doc, set, disabled, note }) => doc.currency !== base() && html`
+const RateField = ({ doc, set, disabled, note, onTyped }) => doc.currency !== base() && html`
   <${Field} label=${`Rate: 1 ${doc.currency} = ? ${base()}`} hint=${note}>
-    <input class="num" inputmode="decimal" value=${doc.rate} disabled=${disabled} onInput=${(e) => set({ ...doc, rate: e.target.value })} />
+    <input class="num" inputmode="decimal" value=${doc.rate} disabled=${disabled} onInput=${(e) => { onTyped?.(); set({ ...doc, rate: e.target.value }); }} />
   <//>`;
+
+// Change a document's date. The due date follows it when it was still the standard terms after the old date.
+function moveDate(doc, date, terms) {
+  const followed = !doc.credit && /^\d{4}-\d{2}-\d{2}$/.test(doc.date || '') && doc.dueDate === addDays(doc.date, terms);
+  return { ...doc, date, ...(followed && /^\d{4}-\d{2}-\d{2}$/.test(date) ? { dueDate: addDays(date, terms) } : {}) };
+}
 
 // Keep the last rate used per currency, to save typing.
 const lastRate = (company, cur) => (cur === company.settings.baseCurrency ? '1'
@@ -143,7 +149,7 @@ export function InvoiceEditor({ kind, id }) {
   const [modal, setModal] = useState(null);
   const profiles = c.settings.paymentProfiles || [];
   const showPay = kind === 'sale' && !doc.credit;
-  const rateNote = useLiveRate({ from: doc.currency, to: c.settings.baseCurrency, date: doc.date, skipFirst: !isNew, enabled: doc.status !== 'void' },
+  const live = useLiveRate({ from: doc.currency, to: c.settings.baseCurrency, date: doc.date, skipFirst: !isNew, enabled: doc.status !== 'void' },
     (rate) => setDoc((dd) => ({ ...dd, rate })));
   // Changing currency also swaps the payment details, unless they were hand-edited.
   const setCurrency = (v) => setDoc((dd) => {
@@ -158,7 +164,7 @@ export function InvoiceEditor({ kind, id }) {
   });
   const d = s.analysis.docs.get(doc.id);
   if (!isNew && !d) return html`<${Page} title="Not found"><${Empty}>This document no longer exists.<//><//>`;
-  const readOnly = doc.status === 'void';
+  const readOnly = doc.status === 'void' || d?.inv.status === 'void'; // the saved state counts, even before the form catches up
   const title = `${isNew ? 'New ' : ''}${doc.credit ? w.credit : w.one}${doc.number ? ' ' + doc.number : ''}`;
 
   const save = (status, then) => act(async () => {
@@ -171,6 +177,8 @@ export function InvoiceEditor({ kind, id }) {
       validateInvoice(co, next);
       if (d && d.paid > docTotals(next, co.settings.taxRates).total) throw new Error('Total is less than what has already been paid.');
       if (status === 'approved' && !next.number && kind === 'sale') next.number = takeNumber(co, next.credit);
+      // Email status is kept from the saved copy, never from a form that may be older.
+      if (i >= 0) { delete next.sentAt; delete next.emailPending; const was = co.invoices[i]; if (was.sentAt) next.sentAt = was.sentAt; if (was.emailPending) next.emailPending = true; }
       if (i >= 0) co.invoices[i] = next; else co.invoices.push(next);
     });
     setDoc(next);
@@ -209,7 +217,11 @@ export function InvoiceEditor({ kind, id }) {
   }));
 
   const email = () => confirm(`Email this to ${c.contacts.find((x) => x.id === doc.contactId)?.email || '(no address)'}?`)
-    && act(() => sendInvoiceEmail(doc.id), 'Email sent');
+    && act(async () => {
+      await sendInvoiceEmail(doc.id);
+      // Take the sent mark into the form, so a later Save cannot wipe it and cause a second send.
+      setDoc((dd) => { const { emailPending, ...rest } = dd; return { ...rest, sentAt: new Date().toISOString() }; });
+    }, 'Email sent');
 
   const openCredits = d && !doc.credit ? [...s.analysis.docs.values()].filter((x) => x.inv.credit && x.inv.kind === kind
     && x.inv.contactId === doc.contactId && x.inv.currency === doc.currency && x.inv.status === 'approved' && x.outstanding > 0) : [];
@@ -234,14 +246,14 @@ export function InvoiceEditor({ kind, id }) {
     ${doc.attachments?.length > 0 && html`<p class="attached">Original file: ${doc.attachments.map((a) => html`<button key=${a.fileId} onClick=${() => act(() => openAttachment(a))}>${a.name}</button>`)}</p>`}
     <div class="card form-grid">
       <${Field} label=${kind === 'sale' ? 'To' : 'From'}><${ContactSelect} value=${doc.contactId} disabled=${readOnly} onChange=${(v) => setDoc({ ...doc, contactId: v })} /><//>
-      <${Field} label="Date"><input type="date" value=${doc.date} disabled=${readOnly} onInput=${(e) => setDoc({ ...doc, date: e.target.value })} /><//>
+      <${Field} label="Date"><input type="date" value=${doc.date} disabled=${readOnly} onInput=${(e) => setDoc(moveDate(doc, e.target.value, c.settings.paymentTermsDays || 0))} /><//>
       ${!doc.credit && html`<${Field} label="Due date"><input type="date" value=${doc.dueDate} disabled=${readOnly} onInput=${(e) => setDoc({ ...doc, dueDate: e.target.value })} /><//>`}
       <${Field} label=${kind === 'sale' ? 'Number' : 'Their invoice number'} hint=${kind === 'sale' && !doc.number ? 'Set when approved' : ''}>
         <input value=${doc.number} disabled=${readOnly} onInput=${(e) => setDoc({ ...doc, number: e.target.value })} /><//>
       <${Field} label="Reference"><input value=${doc.reference || ''} disabled=${readOnly} onInput=${(e) => setDoc({ ...doc, reference: e.target.value })} /><//>
       <${Field} label="Currency"><${CurrencySelect} value=${doc.currency} disabled=${readOnly || d?.settlements.length > 0}
         onChange=${setCurrency} /><//>
-      <${RateField} doc=${doc} set=${setDoc} disabled=${readOnly} note=${rateNote} />
+      <${RateField} doc=${doc} set=${setDoc} disabled=${readOnly} note=${live.note} onTyped=${live.typed} />
       <${Field} label="Amounts are"><${TaxModeSelect} value=${doc.taxMode} disabled=${readOnly} onChange=${(v) => setDoc({ ...doc, taxMode: v })} /><//>
     </div>
     <div class="card"><${LinesEditor} doc=${doc} set=${setDoc} currency=${doc.currency} readOnly=${readOnly} /></div>
@@ -304,7 +316,7 @@ export function PaymentModal({ d, onClose, preset }) {
   const sameCur = B === inv.currency;
   // Day's rate from invoice currency to bank currency, to suggest what landed in the bank.
   useLiveRate({ from: inv.currency, to: B, date: p.date, enabled: preset?.bankAmount == null }, (rate) => setP((pp) => ({ ...pp, cross: rate })));
-  const rateNote = useLiveRate({ from: B, to: S, date: p.date }, (rate) => setP((pp) => ({ ...pp, rate })));
+  const live = useLiveRate({ from: B, to: S, date: p.date }, (rate) => setP((pp) => ({ ...pp, rate })));
   const guessBank = () => (sameCur ? p.amount : p.cross ? safe(() => convert(p.amount, inv.currency, B, p.cross)) : B === S ? convert(p.amount, inv.currency, S, inv.rate) : 0);
   const bankAmount = sameCur ? p.amount : p.bankAmount ?? guessBank();
   const needRate = B !== S && inv.currency !== S;
@@ -326,17 +338,20 @@ export function PaymentModal({ d, onClose, preset }) {
         <${Money} value=${p.amount} currency=${inv.currency} onChange=${(v) => setP({ ...p, amount: v })} /><//>
       ${!sameCur && html`<${Field} label=${`Amount in bank (${B})`} hint=${p.amount && bankAmount ? `Rate ${impliedRate(p.amount, inv.currency, bankAmount, B)}` : ''}>
         <${Money} value=${bankAmount} currency=${B} disabled=${preset?.bankAmount != null} onChange=${(v) => setP({ ...p, bankAmount: v })} /><//>`}
-      ${needRate && html`<${Field} label=${`Rate today: 1 ${B} = ? ${S}`} hint=${rateNote}><input class="num" value=${p.rate} onInput=${(e) => setP({ ...p, rate: e.target.value })} /><//>`}
+      ${needRate && html`<${Field} label=${`Rate today: 1 ${B} = ? ${S}`} hint=${live.note}><input class="num" value=${p.rate} onInput=${(e) => { live.typed(); setP({ ...p, rate: e.target.value }); }} /><//>`}
     </div>
     <div class="modal-foot"><button onClick=${onClose}>Cancel</button><button class="primary" onClick=${save}>Save</button></div>
   <//>`;
 }
 
 function CreditModal({ d, credits, onClose }) {
-  const [creditId, setCreditId] = useState(credits[0].inv.id);
+  const [creditId, setCreditId] = useState(credits[0]?.inv.id);
   const credit = credits.find((x) => x.inv.id === creditId);
-  const [amount, setAmount] = useState(Math.min(d.outstanding, credit.outstanding));
+  const [amount, setAmount] = useState(Math.min(d.outstanding, credit?.outstanding || 0));
   const [date, setDate] = useState(today());
+  // Once the last credit is used up the list is empty; there is nothing left to show.
+  useEffect(() => { if (!credit) onClose(); }, [!credit]);
+  if (!credit) return null;
   const save = () => act(async () => {
     if (!(amount > 0) || amount > d.outstanding || amount > credit.outstanding) throw new Error('Amount is more than the credit or the amount owing.');
     await update((co) => { checkLock(co, date); co.allocations.push({ id: uid(), invoiceId: d.inv.id, creditId, date, amount }); });
@@ -401,7 +416,7 @@ export function RepeatingEditor({ id }) {
   const setT = (nt) => setR({ ...r, template: nt });
   const isNew = !c.recurring.some((x) => x.id === r.id);
   const foreign = t.currency !== c.settings.baseCurrency;
-  const rateNote = useLiveRate({ from: t.currency, to: c.settings.baseCurrency, date: today(), skipFirst: !isNew },
+  const live = useLiveRate({ from: t.currency, to: c.settings.baseCurrency, date: today(), skipFirst: !isNew },
     (rate) => setR((rr) => ({ ...rr, template: { ...rr.template, rate } })));
   const contact = c.contacts.find((x) => x.id === t.contactId);
 
@@ -450,7 +465,7 @@ export function RepeatingEditor({ id }) {
       <${Field} label="Currency"><${CurrencySelect} value=${t.currency} onChange=${(v) => setT({ ...t, currency: v, rate: lastRate(c, v) })} /><//>
       ${foreign && html`<${Field} label="Exchange rate"><select value=${t.rateMode || 'live'} onChange=${(e) => setT({ ...t, rateMode: e.target.value })}>
         <option value="live">Rate on the day it is created</option><option value="fixed">Always the rate below</option></select><//>`}
-      <${RateField} doc=${t} set=${setT} note=${(t.rateMode || 'live') === 'live' ? 'Used only if no day rate can be fetched' : rateNote} />
+      <${RateField} doc=${t} set=${setT} note=${(t.rateMode || 'live') === 'live' ? 'Used only if no day rate can be fetched' : live.note} onTyped=${live.typed} />
       <${Field} label="Amounts are"><${TaxModeSelect} value=${t.taxMode} onChange=${(v) => setT({ ...t, taxMode: v })} /><//>
       ${t.kind === 'sale' && html`<${Field} label="Payment details"><select value=${t.paymentProfileId || ''} onChange=${(e) => setT({ ...t, paymentProfileId: e.target.value || null })}>
         <option value="">Match the currency</option><option value="none">None</option>

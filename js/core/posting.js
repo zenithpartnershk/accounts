@@ -1,5 +1,5 @@
 import { convert } from './money.js';
-import { docTotals } from './tax.js';
+import { docTotals, safeDec } from './tax.js';
 import { sysAccount, bankCurrency } from './accounts.js';
 
 // Journals are never stored for documents. They are rebuilt from the documents
@@ -23,8 +23,8 @@ export function analyse(company) {
   for (const inv of company.invoices) {
     const totals = docTotals(inv, rates);
     const baseLines = totals.lines.map((l) => ({
-      net: convert(l.net, inv.currency, base, inv.rate),
-      tax: convert(l.tax, inv.currency, base, inv.rate),
+      net: convert(l.net, inv.currency, base, safeDec(inv.rate)),
+      tax: convert(l.tax, inv.currency, base, safeDec(inv.rate)),
     }));
     const baseTotal = baseLines.reduce((s, l) => s + l.net + l.tax, 0);
     docs.set(inv.id, { inv, totals, baseLines, baseTotal, settlements: [], paid: 0, outstanding: totals.total, state: inv.status });
@@ -41,7 +41,7 @@ export function analyse(company) {
   }
 
   for (const d of docs.values()) {
-    d.settlements.sort(byDate);
+    d.settlements.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)); // same-day entries keep the order they were made in
     let paid = 0, cleared = 0;
     for (const s of d.settlements) {
       paid += s.amount;
@@ -49,7 +49,7 @@ export function analyse(company) {
       // left, so the control account lands on exactly zero.
       s.base = paid >= d.totals.total
         ? d.baseTotal - cleared
-        : convert(s.amount, d.inv.currency, base, d.inv.rate);
+        : convert(s.amount, d.inv.currency, base, safeDec(d.inv.rate));
       cleared += s.base;
     }
     d.paid = paid;
@@ -134,7 +134,7 @@ export function buildJournals(company, analysis = analyse(company)) {
     const cur = bankCurrency(company, t.bankAccountId);
     const totals = docTotals(t, rates);
     const baseLines = totals.lines.map((l) => ({
-      net: convert(l.net, cur, base, t.rate), tax: convert(l.tax, cur, base, t.rate),
+      net: convert(l.net, cur, base, safeDec(t.rate)), tax: convert(l.tax, cur, base, safeDec(t.rate)),
     }));
     const baseTotal = baseLines.reduce((x, l) => x + l.net + l.tax, 0);
     const s = t.kind === 'receive' ? 1 : -1;
@@ -159,9 +159,17 @@ export function buildJournals(company, analysis = analyse(company)) {
   for (const j of company.journals) {
     push({
       id: 'jnl:' + j.id, type: 'journal', sourceId: j.id, date: j.date, narration: j.narration || 'Manual journal',
-      lines: j.lines.map((l) => ({ accountId: l.accountId, amount: (l.debit || 0) - (l.credit || 0), note: l.description })),
+      // A journal to a home-currency bank account moves its bank balance too. For a foreign
+      // bank account it changes only the home-currency value, which is how it is revalued.
+      lines: j.lines.map((l) => {
+        const amount = (l.debit || 0) - (l.credit || 0);
+        const a = company.accounts.find((x) => x.id === l.accountId);
+        const homeBank = a?.type === 'bank' && (a.currency || base) === base;
+        return { accountId: l.accountId, amount, note: l.description, ...(homeBank ? { f: amount } : {}) };
+      }),
     });
   }
 
-  return out.sort(byDate);
+  // Stable sort by date only: same-day entries stay in the order they were entered.
+  return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }

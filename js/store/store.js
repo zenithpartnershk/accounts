@@ -31,11 +31,16 @@ const emit = () => listeners.forEach((fn) => fn());
 
 const sync = createSync({ drive, meta: { get: idb.getMeta, set: idb.setMeta }, today });
 
+// Everything derived is worked out first, so a document that cannot be
+// processed is refused whole instead of leaving the app half-updated.
 function setCompany(doc) {
+  const analysis = doc ? analyse(doc) : null;
+  const journals = doc ? buildJournals(doc, analysis) : null;
+  const held = doc ? emailQueue(doc, analysis, today(), daysBetween).held : [];
   state.company = doc;
-  state.analysis = doc ? analyse(doc) : null;
-  state.journals = doc ? buildJournals(doc, state.analysis) : null;
-  state.mailHeld = doc ? emailQueue(doc, state.analysis, today(), daysBetween).held : [];
+  state.analysis = analysis;
+  state.journals = journals;
+  state.mailHeld = held;
 }
 
 async function refreshIndex() { state.index = await idb.listCompanies(); }
@@ -43,22 +48,27 @@ async function refreshIndex() { state.index = await idb.listCompanies(); }
 export async function init() {
   await refreshIndex();
   const last = localStorage.getItem('lastCompany');
-  if (last && state.index.some((c) => c.id === last)) await openCompany(last);
+  const reopen = last && state.index.some((c) => c.id === last);
+  if (reopen) await openCompany(last, { housekeep: false });
   state.ready = true;
   if (clientId()) state.drive = 'signed-out';
   emit();
-  if (clientId() && localStorage.getItem('driveConnected')) connectDrive({ interactive: false }).catch(() => {});
+  // Check Drive before creating repeating invoices, so two devices do not each make the same one.
+  if (clientId() && localStorage.getItem('driveConnected')) await connectDrive({ interactive: false }).catch(() => {});
+  if (reopen && state.drive !== 'conflict') await housekeeping();
 }
 
-export async function openCompany(id) {
+export async function openCompany(id, { housekeep = true } = {}) {
+  await flushPush(); // anything still waiting to upload for the company being left
   setCompany(migrate(await idb.getCompany(id)));
   localStorage.setItem('lastCompany', id);
   emit();
-  if (drive.isSignedIn()) await pullCurrent();
-  await housekeeping();
+  if (drive.isSignedIn()) { await pullCurrent(); if (state.drive !== 'conflict') await pushNow(); }
+  if (housekeep && state.drive !== 'conflict') await housekeeping();
 }
 
-export function closeCompany() {
+export async function closeCompany() {
+  await flushPush();
   setCompany(null);
   localStorage.removeItem('lastCompany');
   emit();
@@ -139,7 +149,11 @@ export async function connectDrive({ interactive = true, gmail = mailEnabled() }
   localStorage.setItem('driveConnected', '1');
   localStorage.setItem('gmailEnabled', gmail && drive.canSendMail() ? '1' : '0');
   setDrive('idle');
-  if (state.company) { await pullCurrent(); await pushNow(); await sendQueuedMail(); }
+  if (state.company) {
+    await pullCurrent();
+    // While two copies disagree, nothing is uploaded and no email goes out.
+    if (state.drive !== 'conflict') { await pushNow(); await sendQueuedMail(); }
+  }
 }
 
 export function disconnectDrive() {
@@ -165,10 +179,17 @@ async function pullCurrent() {
 }
 
 let timer;
+// Upload now if an upload is waiting on the timer (used before leaving a company).
+async function flushPush() {
+  if (!timer) return;
+  clearTimeout(timer);
+  timer = null;
+  await pushNow().catch(() => {});
+}
 function schedulePush() {
   if (state.drive === 'off' || state.drive === 'signed-out') return;
   clearTimeout(timer);
-  timer = setTimeout(pushNow, 2500);
+  timer = setTimeout(() => { timer = null; pushNow(); }, 2500);
 }
 
 let pushing = false, again = false;
@@ -192,7 +213,7 @@ export async function pushNow(opts) {
 // keep: 'local' overwrites Drive; 'remote' replaces this device's copy.
 export async function resolveConflict(keep) {
   state.conflict = null;
-  if (keep === 'local') return pushNow({ force: true });
+  if (keep === 'local') { await pushNow({ force: true }); return housekeeping(); }
   try {
     const r = await sync.pull(state.company, { force: true });
     const doc = migrate(r.company);
@@ -200,6 +221,7 @@ export async function resolveConflict(keep) {
     setCompany(doc);
     await refreshIndex();
     setDrive('saved');
+    await housekeeping();
   } catch (e) { setDrive('error', e.message); }
 }
 

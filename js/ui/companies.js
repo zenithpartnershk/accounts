@@ -138,9 +138,10 @@ export function Settings() {
     <div class="card"><div class="card-head"><h3>Tax rates</h3><button onClick=${() => setF({ ...f, taxRates: [...f.taxRates, { id: uid(), name: '', rate: '' }] })}>Add tax rate</button></div>
       ${f.taxRates.length ? html`<table class="grid lines-table"><thead><tr><th>Name</th><th class="num w-amt">Percent</th><th class="w-x"></th></tr></thead>
         <tbody>${f.taxRates.map((t, i) => html`<tr key=${t.id}><td><input value=${t.name} placeholder="e.g. GST" onInput=${(e) => setRate(i, { name: e.target.value })} /></td>
-          <td><input class="num" inputmode="decimal" value=${t.rate} onInput=${(e) => setRate(i, { rate: e.target.value })} /></td>
+          <td><input class="num" inputmode="decimal" value=${t.rate} disabled=${rateUsed(t.id)} title=${rateUsed(t.id) ? 'Used on documents. Add a new rate instead of changing this one.' : ''} onInput=${(e) => setRate(i, { rate: e.target.value })} /></td>
           <td>${!rateUsed(t.id) && html`<button class="icon" aria-label="Remove" onClick=${() => setF({ ...f, taxRates: f.taxRates.filter((_, k) => k !== i) })}>×</button>`}</td></tr>`)}</tbody></table>`
         : html`<p class="muted">No sales tax. Add a rate here if you charge GST or VAT.</p>`}
+      ${f.taxRates.some((t) => rateUsed(t.id)) && html`<p class="muted">A rate that is used on documents cannot have its percent changed, because that would alter those documents. When a rate changes, add a new one.</p>`}
       ${f.taxRates.length > 0 && html`<div class="form-grid"><${Field} label="New invoices are"><select value=${f.defaultTaxMode} onChange=${set('defaultTaxMode')}>
         <option value="exclusive">Tax exclusive</option><option value="inclusive">Tax inclusive</option></select><//></div>`}
     </div>

@@ -19,9 +19,16 @@ export function createSync({ drive, meta, today }) {
   const getState = async (id) => (await meta.get(key(id))) || { fileId: null, revision: null, dirty: true, lastSnapshot: null };
   const setState = (id, s) => meta.set(key(id), s);
 
+  // Every local change bumps a counter, so an upload can tell whether anything
+  // changed while it was in flight.
   async function markDirty(id) {
     const s = await getState(id);
-    if (!s.dirty) await setState(id, { ...s, dirty: true });
+    await setState(id, { ...s, dirty: true, seq: (s.seq || 0) + 1 });
+  }
+  // After an upload: clean only if no change landed since the upload was started.
+  async function settle(id, started, patch) {
+    const now = await getState(id);
+    await setState(id, { ...now, ...patch, dirty: (now.seq || 0) !== (started.seq || 0) });
   }
 
   async function locate(company, s) {
@@ -42,7 +49,7 @@ export function createSync({ drive, meta, today }) {
 
     if (!remote) {
       const f = await drive.createFile(await root(), fileName(company), company.id, body);
-      await setState(company.id, { ...s, fileId: f.id, revision: f.headRevisionId, dirty: false });
+      await settle(company.id, s, { fileId: f.id, revision: f.headRevisionId });
       return { status: 'saved' };
     }
     const changedElsewhere = remote.headRevisionId !== s.revision;
@@ -56,7 +63,7 @@ export function createSync({ drive, meta, today }) {
       lastSnapshot = today();
     }
     const f = await drive.updateFile(remote.id, fileName(company), body);
-    await setState(company.id, { fileId: f.id, revision: f.headRevisionId, dirty: false, lastSnapshot });
+    await settle(company.id, s, { fileId: f.id, revision: f.headRevisionId, lastSnapshot });
     return { status: 'saved' };
   }
 

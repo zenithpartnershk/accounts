@@ -85,8 +85,9 @@ export function Report({ name }) {
   return html`<${Page} title=${title} actions=${html`
       <button onClick=${() => go('reports')}>All reports</button><button onClick=${csv}>Export CSV</button><button class="primary" onClick=${() => print()}>Print / PDF</button>`}>
     <div class="card form-grid no-print">
-      ${mode === 'period' && html`<${Field} label="Period"><select onChange=${(e) => e.target.value && setP({ ...p, from: ps[e.target.value][0], to: ps[e.target.value][1] })}>
-        <option value="">Custom</option>${Object.keys(ps).map((k) => html`<option selected=${ps[k][0] === p.from && ps[k][1] === p.to}>${k}</option>`)}</select><//>
+      ${mode === 'period' && html`<${Field} label="Period"><select value=${Object.keys(ps).find((k) => ps[k][0] === p.from && ps[k][1] === p.to) || ''}
+          onChange=${(e) => ps[e.target.value] && setP({ ...p, from: ps[e.target.value][0], to: ps[e.target.value][1] })}>
+        <option value="">Custom</option>${Object.keys(ps).map((k) => html`<option value=${k}>${k}</option>`)}</select><//>
         <${Field} label="From"><input type="date" value=${p.from} onInput=${(e) => setP({ ...p, from: e.target.value })} /><//>`}
       <${Field} label=${mode === 'period' ? 'To' : 'As at'}><input type="date" value=${p.to} onInput=${(e) => setP({ ...p, to: e.target.value })} /><//>
       ${name === 'account' && html`<${Field} label="Account"><${AccountSelect} value=${p.accountId} onChange=${(v) => setP({ ...p, accountId: v })} /><//>`}

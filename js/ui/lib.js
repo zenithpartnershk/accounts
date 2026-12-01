@@ -32,10 +32,13 @@ export function useRoute() {
 export const go = (path) => { location.hash = '#/' + path; };
 
 // Fetch the day's reference rate whenever currency or date changes, and hand it
-// to onRate. Returns a short note on where the rate came from (or '').
+// to onRate. Returns { note, typed }: note says where the rate came from; call
+// typed() when the user types a rate, so a slow reply cannot overwrite it.
 // skipFirst: leave a saved document's own rate alone until the user changes something.
 export function useLiveRate({ from, to, date, skipFirst = false, enabled = true }, onRate) {
   const first = useRef(true);
+  const typedFor = useRef(null);
+  const key = `${from}|${to}|${date}`;
   const [note, setNote] = useState('');
   useEffect(() => {
     const isFirst = first.current;
@@ -46,12 +49,13 @@ export function useLiveRate({ from, to, date, skipFirst = false, enabled = true 
     getRate(from, to, date).then((r) => {
       if (!live) return;
       if (!r) { setNote('No live rate found. Type the rate in.'); return; }
+      if (typedFor.current === key) { setNote(`${r.note} is ${r.rate}. Your typed rate was kept.`); return; }
       setNote(r.note);
       onRate(r.rate);
     }).catch(() => {});
     return () => { live = false; };
   }, [from, to, date, enabled]);
-  return note;
+  return { note, typed: () => { typedFor.current = key; } };
 }
 
 // Shrink an uploaded picture in the browser and return it as a data URI small
@@ -116,7 +120,7 @@ export async function act(fn, done) {
     if (done) toast(done);
     return r;
   } catch (e) {
-    console.error(e);
+    console.warn(e); // shown to the user below; not a crash
     toast(e.message || String(e), 'error');
     return undefined;
   }

@@ -11,8 +11,10 @@ import { parseAmount, decimals } from './money.js';
 import { parseDate } from './csv.js';
 import { docTotals } from './tax.js';
 import { addDays } from './reports.js';
+import { hasName } from './names.js';
 
-const MONEY = /(?:[A-Z]{3}\s?|HK\$|US\$|S\$|A\$|NT\$|RM|[$€£¥])?\s?-?\(?\d{1,3}(?:[,\s]\d{3})*(?:\.\d{1,2})?\)?|\d+\.\d{2}/g;
+// An amount as printed: 1,234.56 or 1.234,56 or 1234.56, with an optional currency mark. A space is not taken as a thousands separator.
+const MONEY = /(?:[A-Z]{3}\s?|HK\$|US\$|S\$|A\$|NT\$|RM|[$€£¥])?\s?-?\(?(?:\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+,\d{1,2}|\d+[.,]\d{1,2}|\d+)\)?/g;
 const DATE_PATTERNS = [
   /\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b/,
   /\b\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\b/,
@@ -25,26 +27,31 @@ const GENERIC = /^(tax\s+)?(invoice|receipt|bill|statement|quotation|page\b.*|or
 
 // Which account a bill most likely belongs to, by words in the bill.
 const KEYWORDS = [
-  [/\b(rent|lease|tenancy|co-?working|serviced office)\b/i, /rent/i],
-  [/\b(software|subscription|saas|licen[cs]e|hosting|domain|cloud|workspace|app store)\b/i, /software|subscription/i],
-  [/\b(insurance|premium|policy)\b/i, /insurance/i],
-  [/\b(flight|airline|airways|hotel|taxi|uber|train|travel|airfare|accommodation)\b/i, /travel/i],
+  [/\b(rent|lease|tenancy|co-?working|serviced office)s?\b/i, /rent/i],
+  [/\b(software|subscription|saas|licen[cs]e|hosting|domain|cloud|workspace|app store)s?\b/i, /software|subscription/i],
+  [/\b(insurance|premium|policy)s?\b/i, /insurance/i],
+  [/\b(flight|airline|airways|hotel|taxi|uber|train|travel|airfare|accommodation)s?\b/i, /travel/i],
   [/\b(electricity|water|gas|power|internet|broadband|telecom|mobile|phone|utilit)/i, /utilit/i],
   [/\b(advertis|marketing|ads\b|campaign|sponsor)/i, /advertis|marketing/i],
   [/\b(legal|solicitor|accounting|audit|consult|secretarial|professional|advisory|bookkeeping)/i, /professional|consult|legal|accounting/i],
-  [/\b(bank charge|bank fee|service charge|wire fee)\b/i, /bank fee|bank charge/i],
-  [/\b(stationery|office suppl|printing|courier|postage|toner|paper)\b/i, /office/i],
-  [/\b(salary|salaries|payroll|wages|mpf)\b/i, /salar|wage|payroll/i],
+  [/\b(bank charge|bank fee|service charge|wire fee)s?\b/i, /bank fee|bank charge/i],
+  [/\b(stationery|office suppl|printing|courier|postage|toner|paper)s?\b/i, /office/i],
+  [/\b(salary|salaries|payroll|wages|mpf)s?\b/i, /salar|wage|payroll/i],
 ];
 
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
+// Amounts on a line, as plain decimal strings ("1234.56").
 function amountsIn(line) {
   return (line.match(MONEY) || [])
-    .map((m) => m.replace(/[^\d.,()-]/g, ''))
-    .filter((m) => /\d/.test(m) && (/[.,]\d{2}\)?$/.test(m) || /,\d{3}/.test(m) || m.replace(/\D/g, '').length >= 3))
-    .map((m) => m.replace(/[(),\s]/g, ''))
-    .filter((m) => !/^(19|20)\d{2}$/.test(m)); // a bare year is not an amount
+    .map((m) => m.replace(/[^\d.,-]/g, ''))
+    .filter((m) => /\d/.test(m) && (/[.,]\d{1,2}$/.test(m) || /[.,]\d{3}/.test(m) || m.replace(/\D/g, '').length >= 3))
+    .filter((m) => !/^(19|20)\d{2}$/.test(m)) // a bare year is not an amount
+    .map((m) => {
+      const dot = m.lastIndexOf('.'), comma = m.lastIndexOf(',');
+      if (comma > dot && (dot >= 0 || /,\d{1,2}$/.test(m))) return m.replace(/\./g, '').replace(',', '.'); // decimal comma
+      return m.replace(/,/g, '');
+    });
 }
 
 function findDate(text, preferMDY) {
@@ -98,16 +105,21 @@ export function parseBillText(text, ctx) {
   }
 
   // tax
+  // The first line that states a tax amount. Total lines that merely mention tax ("Total incl. GST") are not it.
   let tax = null;
   for (const l of lines) {
-    if (!/\b(gst|vat|sales tax|tax)\b/i.test(l) || /tax (invoice|no|number|id|reg)|tax\s*:?\s*$|before tax|excl|pre-?tax/i.test(l)) continue;
+    if (!/\b(gst|vat|sales tax|tax)\b/i.test(l) || /tax (invoice|no|number|id|reg)|tax\s*:?\s*$|before tax|excl|pre-?tax|\btotal\b|amount due|balance due|\bincl/i.test(l)) continue;
     const found = amountsIn(l.replace(/\d+(\.\d+)?\s?%/g, ' '));
-    if (found.length) tax = found[found.length - 1];
+    if (found.length) { tax = found[found.length - 1]; break; }
   }
 
   // dates
   const labelled = (re) => { for (const l of lines) if (re.test(l)) { const d = findDate(l.replace(re, ' '), mdy); if (d) return d; } return null; };
-  const issued = labelled(/\b(invoice date|bill date|date of issue|issue date|issued( on)?|date)\b\s*:?/i) || findDate(all, mdy);
+  // Specific labels first; a bare "Date" only on a line that is not about the due date.
+  const notDue = lines.filter((l) => !/\b(due|pay by|payment)\b/i.test(l));
+  const issued = labelled(/\b(invoice date|bill date|date of issue|issue date|issued( on)?)\b\s*:?/i)
+    || (() => { for (const l of notDue) if (/\bdate\b/i.test(l)) { const d = findDate(l, mdy); if (d) return d; } return null; })()
+    || findDate(notDue.join('\n'), mdy) || findDate(all, mdy);
   const due = labelled(/\b(due date|payment due|due by|pay by|due on|due)\b\s*:?/i);
   if (!issued) unsure.push('date'); else if (!issued.sure) unsure.push('date');
 
@@ -121,7 +133,7 @@ export function parseBillText(text, ctx) {
 
   // supplier: a contact we already know, else the first line that is not a heading
   const lower = all.toLowerCase();
-  const known = [...ctx.contacts].sort((a, b) => b.name.length - a.name.length).find((c) => c.name.trim().length > 2 && lower.includes(c.name.trim().toLowerCase()));
+  const known = [...ctx.contacts].sort((a, b) => b.name.length - a.name.length).find((c) => hasName(lower, c.name));
   let supplierName = known?.name || '';
   if (!supplierName) {
     supplierName = lines.find((l) => /[A-Za-z]{3}/.test(l) && !GENERIC.test(l) && !findDate(l) && l.length <= 60) || '';
