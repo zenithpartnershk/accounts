@@ -169,7 +169,7 @@ export async function pushNow(opts) {
     if (r.status === 'conflict') { state.conflict = { remote: r.remote }; setDrive('conflict'); }
     else setDrive('saved');
   } catch (e) {
-    setDrive(e.message.includes('Sign-in') || e.status === 401 ? 'signed-out' : 'error', e.message);
+    setDrive(drive.isSignedIn() ? 'error' : 'signed-out', e.message);
   } finally {
     pushing = false;
     if (again) { again = false; schedulePush(); }
