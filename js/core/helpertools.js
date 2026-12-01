@@ -23,7 +23,8 @@ export const TOOLS = [
     { kind: str('invoice = sales invoices and credit notes; bill = supplier bills and credits.', { enum: ['invoice', 'bill'] }),
       state: str('Filter. owing = approved and not fully paid; overdue = owing and past due.', { enum: ['all', 'draft', 'owing', 'overdue', 'paid', 'void'] }),
       contact: str('Only documents whose contact name contains this text.') }, ['kind']),
-  tool('get_document', 'One invoice or bill in full: lines with accounts and tax, payments and credits applied.', { number: str('The document number as shown in the app, e.g. INV-0003, or a supplier\'s bill number.') }, ['number']),
+  tool('get_document', 'One invoice or bill in full: lines with accounts and tax, payments and credits applied. Give its number; for a document with no number, give the contact and the date instead.',
+    { number: str('The document number as shown in the app, e.g. INV-0003, or a supplier\'s bill number.'), contact: str('Part of the contact name (for documents with no number).'), on: str('The document date YYYY-MM-DD (for documents with no number).') }),
   tool('list_accounts', 'The chart of accounts with each account\'s type and current balance.'),
   tool('account_transactions', 'Entries in one account for a period, newest last, with running balance.',
     { account: str('Account code (e.g. 6250) or part of its name.'), from: str('Start date YYYY-MM-DD.'), to: str('End date YYYY-MM-DD.') }, ['account']),
@@ -61,7 +62,8 @@ export function runTool(name, input, { company, analysis, journals, today }) {
   const acctName = (id) => { const a = company.accounts.find((x) => x.id === id); return a ? `${a.code} ${a.name}` : '(missing account)'; };
   const cap = (rows) => (rows.length > CAP ? { rows: rows.slice(0, CAP), truncated: true, total_rows: rows.length } : { rows });
   const from = input.from || fyStart(today, s.fyStartMonth), to = input.to || today;
-  const stateOf = (d) => ((d.state === 'open' || d.state === 'part') && !d.inv.credit && d.inv.dueDate && d.inv.dueDate < today ? 'overdue' : d.state === 'open' || d.state === 'part' ? 'owing' : d.state);
+  // An unused credit note is not an invoice awaiting payment: it gets its own state.
+  const stateOf = (d) => (d.inv.credit && (d.state === 'open' || d.state === 'part') ? 'credit not yet used' : (d.state === 'open' || d.state === 'part') && !d.inv.credit && d.inv.dueDate && d.inv.dueDate < today ? 'overdue' : d.state === 'open' || d.state === 'part' ? 'owing' : d.state);
   const summary = (d) => ({ number: d.inv.number || '(none)', type: d.inv.credit ? 'credit' : d.inv.kind === 'sale' ? 'invoice' : 'bill', contact: contact(d.inv.contactId), date: d.inv.date,
     due: d.inv.credit ? undefined : d.inv.dueDate, currency: d.inv.currency, total: m(d.totals.total, d.inv.currency), owing: d.inv.status === 'approved' ? m(d.outstanding, d.inv.currency) : undefined,
     state: stateOf(d), part_paid: d.state === 'part' || undefined, repeating: d.inv.recurringId ? true : undefined });
@@ -117,14 +119,15 @@ export function runTool(name, input, { company, analysis, journals, today }) {
     }
     case 'list_documents': {
       const kind = input.kind === 'invoice' ? 'sale' : 'bill', want = input.state || 'all', needle = (input.contact || '').toLowerCase();
-      const rows = docs.filter((d) => d.inv.kind === kind && (want === 'all' || stateOf(d) === want || (want === 'owing' && stateOf(d) === 'overdue')) && (!needle || contact(d.inv.contactId).toLowerCase().includes(needle)))
+      const rows = docs.filter((d) => d.inv.kind === kind && (want === 'all' || stateOf(d) === want || (want === 'owing' && ['overdue', 'credit not yet used'].includes(stateOf(d)))) && (!needle || contact(d.inv.contactId).toLowerCase().includes(needle)))
         .sort((a, b) => (a.inv.date < b.inv.date ? 1 : -1)).map(summary);
       return cap(rows);
     }
     case 'get_document': {
-      const n = input.number.trim().toLowerCase();
-      const hits = docs.filter((d) => (d.inv.number || '').toLowerCase() === n);
-      if (!hits.length) return { error: `No document numbered "${input.number}". Use list_documents to find it.` };
+      const n = (input.number || '').trim().toLowerCase(), who = (input.contact || '').trim().toLowerCase();
+      if (!n && !(who && input.on)) return { error: 'Give a number, or a contact and a date.' };
+      const hits = docs.filter((d) => (n ? (d.inv.number || '').toLowerCase() === n : contact(d.inv.contactId).toLowerCase().includes(who) && d.inv.date === input.on));
+      if (!hits.length) return { error: `No such document. Use list_documents to find it.` };
       return { documents: hits.slice(0, 5).map((d) => ({
         ...summary(d), reference: d.inv.reference || undefined, exchange_rate_to_home: d.inv.currency === B ? undefined : d.inv.rate, amounts_are: d.inv.taxMode || 'exclusive',
         lines: d.inv.lines.map((l, i) => ({ description: l.description, quantity: l.qty, unit_price: m(l.unitPrice, d.inv.currency), amount: m(lineEntered(l), d.inv.currency), account: acctName(l.accountId),

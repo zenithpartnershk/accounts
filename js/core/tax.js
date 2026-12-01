@@ -1,7 +1,7 @@
 import { mulDec, parseDec, divRound } from './money.js';
 
 // A quantity or rate that is blank or half-typed (".", "-") counts as zero rather than breaking the screen.
-export const safeDec = (v) => (parseDec(v) ? String(v).trim().replace(/,/g, '') : '0');
+export const safeDec = (v) => (parseDec(v) ? String(v).trim() : '0'); // parseDec itself understands "1,5" and "1,234.5"
 
 // Tax rates hold `rate` as a percent string, e.g. "7.5".
 // taxMode: 'exclusive' (tax added on top), 'inclusive' (tax inside price), 'none'.

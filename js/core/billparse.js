@@ -132,11 +132,20 @@ export function parseBillText(text, ctx) {
   if (!billNumber) unsure.push('billNumber');
 
   // supplier: a contact we already know, else the first line that is not a heading
-  const lower = all.toLowerCase();
-  const known = [...ctx.contacts].sort((a, b) => b.name.length - a.name.length).find((c) => namesContact(lower, c));
+  // Lines about the customer ("Bill to: ...", and the line under a bare "Bill to:") never name the supplier.
+  const TO = /\b(bill(ed)? to|ship(ped)? to|sold to|deliver(ed)? to|invoice to|customer|client|attn|attention)\b/i;
+  const own = lines.filter((l, i) => !TO.test(l) && !(i > 0 && TO.test(lines[i - 1]) && /:\s*$/.test(lines[i - 1])));
+  const byLength = [...ctx.contacts].sort((a, b) => b.name.length - a.name.length);
+  const head = own.slice(0, 8).join('\n').toLowerCase();
+  let known = byLength.find((c) => namesContact(head, c));
+  if (!known) {
+    // Named lower down the page: possibly the supplier, but not certain enough to accept unflagged.
+    known = byLength.find((c) => namesContact(own.join('\n').toLowerCase(), c));
+    if (known) unsure.push('supplier');
+  }
   let supplierName = known?.name || '';
   if (!supplierName) {
-    supplierName = lines.find((l) => /[A-Za-z]{3}/.test(l) && !GENERIC.test(l) && !findDate(l) && l.length <= 60) || '';
+    supplierName = own.find((l) => /[A-Za-z]{3}/.test(l) && !GENERIC.test(l) && !findDate(l) && l.length <= 60) || '';
     unsure.push('supplier');
   }
 

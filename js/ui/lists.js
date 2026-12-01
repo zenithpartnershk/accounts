@@ -135,7 +135,7 @@ export function Journals() {
     ${rows.length ? html`<table class="grid click"><thead><tr><th>Date</th><th>Narration</th><th class="num">Amount (${base()})</th></tr></thead>
       <tbody>${rows.map((j) => html`<tr key=${j.id} onClick=${() => go(`journals/${j.id}`)}><td>${fmtDate(j.date)}</td><td>${j.narration}</td>
         <td class="num">${fmt(j.lines.reduce((t, l) => t + (l.debit || 0), 0), base())}</td></tr>`)}</tbody></table>`
-      : html`<${Empty}>No manual journals. Use them for opening balances, accruals and corrections.<//>`}
+      : html`<${Empty}>No manual journals. Use them for accruals, corrections and opening balances of anything but bank accounts (for a bank account, use Receive money so the bank balance is right).<//>`}
   <//>`;
 }
 

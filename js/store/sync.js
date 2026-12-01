@@ -21,15 +21,22 @@ export function createSync({ drive, meta, today }) {
 
   // Every local change bumps a counter, so an upload can tell whether anything
   // changed while it was in flight.
-  async function markDirty(id) {
+  // Reads and writes of one company's sync state are queued, so two of them can never interleave.
+  const queues = new Map();
+  function locked(id, fn) {
+    const run = (queues.get(id) || Promise.resolve()).then(fn, fn);
+    queues.set(id, run.catch(() => {}));
+    return run;
+  }
+  const markDirty = (id) => locked(id, async () => {
     const s = await getState(id);
     await setState(id, { ...s, dirty: true, seq: (s.seq || 0) + 1 });
-  }
+  });
   // After an upload: clean only if no change landed since the upload was started.
-  async function settle(id, started, patch) {
+  const settle = (id, started, patch) => locked(id, async () => {
     const now = await getState(id);
     await setState(id, { ...now, ...patch, dirty: (now.seq || 0) !== (started.seq || 0) });
-  }
+  });
 
   async function locate(company, s) {
     let remote = s.fileId ? await drive.getFile(s.fileId) : null;
@@ -77,7 +84,14 @@ export function createSync({ drive, meta, today }) {
     if (s.dirty && s.revision && !force) return { status: 'conflict', remote };
     if (s.dirty && !s.revision && !force) return { status: 'conflict', remote }; // same company made on two devices
     const doc = await drive.download(remote.id);
-    await setState(company.id, { ...s, fileId: remote.id, revision: remote.headRevisionId, dirty: false });
+    // A change saved here while the download ran must not be thrown away: that is a conflict to decide.
+    const changed = await locked(company.id, async () => {
+      const now = await getState(company.id);
+      if ((now.seq || 0) !== (s.seq || 0) && !force) return true;
+      await setState(company.id, { ...now, fileId: remote.id, revision: remote.headRevisionId, dirty: false });
+      return false;
+    });
+    if (changed) return { status: 'conflict', remote };
     return { status: 'updated', company: doc };
   }
 

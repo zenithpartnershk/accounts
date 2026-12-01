@@ -84,12 +84,18 @@ export function guessMapping(rows) {
 // amount: money in is positive, money out negative.
 export function rowsToLines(rows, mapping, currency) {
   const lines = [], errors = [];
+  // One convention per file: if any amount is plainly comma-decimal ("1.234,56", "12,50"), read them all that way,
+  // so "-1.000" beside them is a thousand and not one.
+  const cols = [mapping.amount, mapping.debit, mapping.credit].filter((c) => c !== null && c !== undefined);
+  const cells = rows.slice(mapping.hasHeader ? 1 : 0).flatMap((r) => cols.map((c) => String(r[c] ?? '').replace(/[^\d.,]/g, '')));
+  const euro = cells.some((v) => /\d\.\d{3},\d/.test(v) || /^\d+,\d{1,2}$/.test(v)) && !cells.some((v) => /\d,\d{3}\.\d/.test(v) || /^\d+\.\d{1,2}$/.test(v));
+  const opt = euro ? { decimalComma: true } : {};
   rows.slice(mapping.hasHeader ? 1 : 0).forEach((r, i) => {
     const date = parseDate(r[mapping.date], mapping.dateFormat);
     let amount = null;
-    if (mapping.amount !== null) amount = parseAmount(r[mapping.amount], currency);
+    if (mapping.amount !== null) amount = parseAmount(r[mapping.amount], currency, opt);
     else {
-      const out = parseAmount(r[mapping.debit], currency), inn = parseAmount(r[mapping.credit], currency);
+      const out = parseAmount(r[mapping.debit], currency, opt), inn = parseAmount(r[mapping.credit], currency, opt);
       if (out !== null || inn !== null) amount = Math.abs(inn || 0) - Math.abs(out || 0);
     }
     if (!date || amount === null) { errors.push(i + (mapping.hasHeader ? 2 : 1)); return; }

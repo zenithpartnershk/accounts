@@ -1,13 +1,14 @@
 import { html, useState, useEffect, useStore, go, fmt, fmtDate, base, contactName, bankAccounts, act, toast, Money, Field, Modal, Empty, Page,
   AccountSelect, ContactSelect, TaxSelect, CurrencySelect, unlinkBankItem, useLiveRate } from './lib.js';
-import { update, uid, today, sendInvoiceEmail, canSendMail, importBill, openAttachment } from '../store/store.js';
+import { update, uid, today, sendInvoiceEmail, canSendMail, importBill, openAttachment, housekeeping } from '../store/store.js';
+import { getRate } from '../store/rates.js';
 import { ACCEPT, claudeKey } from '../store/billreader.js';
 import { docTotals, lineEntered } from '../core/tax.js';
 import { convert, impliedRate } from '../core/money.js';
 import { bankCurrency } from '../core/accounts.js';
 import { addDays } from '../core/reports.js';
 import { validateInvoice, validatePayment, checkLock } from '../core/validate.js';
-import { takeNumber, stepDate, runRecurring, pickPaymentProfiles, profileIds, paymentText } from '../core/recurring.js';
+import { takeNumber, stepDate, pickPaymentProfiles, profileIds, paymentText } from '../core/recurring.js';
 import { invoiceHtml, docTitle } from '../core/email.js';
 
 const WORDS = { sale: { one: 'Invoice', many: 'Invoices', path: 'sales', credit: 'Credit note' }, bill: { one: 'Bill', many: 'Bills', path: 'bills', credit: 'Supplier credit' } };
@@ -210,8 +211,13 @@ export function InvoiceEditor({ kind, id }) {
 
   const copy = () => {
     const n = { ...structuredClone(doc), id: uid(), number: '', status: 'draft', date: today(), dueDate: addDays(today(), c.settings.paymentTermsDays || 0) };
-    delete n.sentAt; delete n.emailPending; delete n.recurringId;
-    act(async () => { await update((co) => { co.invoices.push(n); }); go(`${w.path}/${n.id}`); }, 'Copied as a new draft');
+    delete n.sentAt; delete n.emailPending; delete n.recurringId; delete n.readInfo; delete n.attachments;
+    act(async () => {
+      // A copy is dated today, so it takes today's rate, not the old document's. No rate found: left blank to be typed in.
+      if (n.currency !== c.settings.baseCurrency) n.rate = (await getRate(n.currency, c.settings.baseCurrency, n.date).catch(() => null))?.rate || '';
+      await update((co) => { co.invoices.push(n); });
+      go(`${w.path}/${n.id}`);
+    }, 'Copied as a new draft');
   };
 
   const removeSettlement = (st) => confirm('Remove this entry?') && act(() => update((co) => {
@@ -436,12 +442,12 @@ export function RepeatingEditor({ id }) {
     next.autoEmail = next.autoEmail && next.createAs === 'approved' && t.kind === 'sale';
     validateInvoice({ ...c, settings: { ...c.settings, lockDate: null } }, { ...t, date: next.nextDate, status: 'approved' });
     if (next.autoEmail && !contact?.email) throw new Error('This contact has no email address. Add one in Contacts.');
-    if (next.active && next.nextDate <= today() && !confirm(`The next date is today or earlier, so invoices up to today will be created now${next.autoEmail ? ' and emailed' : ''}. Continue?`)) return;
+    if (next.active && next.nextDate <= today() && !confirm(`The next date is today or earlier, so invoices up to today will be created now${next.autoEmail ? (canSendMail() ? ' and emailed' : '. They will be emailed once Google is connected with email on') : ''}. Continue?`)) return;
     await update((co) => {
       const i = co.recurring.findIndex((x) => x.id === next.id);
       if (i >= 0) co.recurring[i] = next; else co.recurring.push(next);
-      runRecurring(co, today(), uid); // anything already due is created straight away
     });
+    await housekeeping(); // anything already due is created now, at the day's rate, and emailed if set to
     go('repeating');
   }, 'Saved');
 

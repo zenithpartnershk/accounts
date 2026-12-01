@@ -634,6 +634,46 @@ try {
     await page.locator('tr', { hasText: 'Client One' }).waitFor();
   });
 
+  await step('Settings left open do not undo a newer invoice number', async () => {
+    // Open Settings in one tab, use an invoice number in the same company from another tab, then save Settings.
+    await go('settings');
+    const other = await context.newPage();
+    other.on('dialog', (d) => d.accept(''));
+    await other.route(/frankfurter\.(dev|app)|open\.er-api\.com/, (route) => route.fulfill({ contentType: 'application/json', body: '{"date":"2026-11-30","rates":{"HKD":7.8}}' }));
+    await other.goto(url + '#/sales/new');
+    await other.locator('.lines-table').waitFor();
+    await other.locator('label.field', { has: other.locator('.label', { hasText: /^To/ }) }).locator('select').selectOption({ label: 'Client One' });
+    await other.locator('.lines-table tbody tr input').nth(0).fill('Second tab');
+    await other.locator('.lines-table tbody tr input').nth(2).fill('7');
+    await other.locator('.lines-table tbody tr input').nth(2).blur();
+    await other.locator('.lines-table tbody tr select').first().selectOption({ label: '4000 Sales' });
+    await other.getByRole('button', { name: 'Approve' }).click();
+    await other.locator('.page h1', { hasText: /UAT-\d+/ }).waitFor();
+    const used = +(await other.locator('.page h1').innerText()).match(/UAT-(\d+)/)[1];
+    await other.getByRole('button', { name: 'Void' }).click();
+    await other.locator('.page-head .badge', { hasText: 'Void' }).waitFor();
+    await other.close();
+    await page.reload();                                   // this tab now holds the newer books
+    await go('settings');
+    assert.equal(+(await field('Next invoice number').inputValue()), used + 1);
+    await field('Payment terms').fill('21');               // change something unrelated and save
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await toast('Settings saved');
+    await go('dashboard'); await go('settings');
+    assert.equal(+(await field('Next invoice number').inputValue()), used + 1);
+    assert.equal(await field('Payment terms').inputValue(), '21');
+  });
+
+  await step('Comma decimals in quantity and rate; cancelling a new contact keeps the old one', async () => {
+    await newDoc('sales/new', { contact: 'Client One', date: TODAY, lines: [{ desc: 'Half day', qty: '0,5', price: '1000', account: '4000 Sales' }], taxMode: 'none' });
+    assert.match(await totalText(), /Total HKD\s+500\.00/);
+    promptText = '';
+    await field('To').selectOption('+');
+    await page.waitForTimeout(100);
+    assert.equal(await field('To').evaluate((el) => el.selectedOptions[0].textContent), 'Client One');
+    await go('dashboard');
+  });
+
   // ============ Google Drive and Gmail (stand-ins) ============
   const companyFile = () => [...drive.files.values()].find((f) => f.appProperties?.companyId && f.name === 'UAT Co.json');
   await step('Connect Drive: company file is created in the Zenith Accounts folder', async () => {
@@ -701,11 +741,8 @@ try {
     await fillLine(0, { desc: 'Monthly retainer', price: '2000', account: '4000 Sales' });
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await page.getByRole('heading', { name: 'Repeating invoices' }).waitFor();
-    await page.locator('.side .company').click();                       // reopening the company is what runs the email queue
-    await page.locator('tr', { hasText: 'UAT Co' }).getByRole('button', { name: 'Open' }).click();
-    await page.getByRole('heading', { name: 'UAT Co' }).waitFor();
-    await page.waitForFunction(() => true);
-    await expectMail(sent + 1);
+    await expectMail(sent + 1);                                         // sent as soon as the rule is saved
+    assert.match(lastDialog, /created now and emailed/);
     assert.match(drive.mail.at(-1), /To: one@example\.com/);
     await page.locator('.side .company').click();
     await page.locator('tr', { hasText: 'UAT Co' }).getByRole('button', { name: 'Open' }).click();

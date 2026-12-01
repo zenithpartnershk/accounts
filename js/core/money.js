@@ -15,8 +15,12 @@ export function decimals(currency) {
 }
 
 // "12.5" -> { n: 125n, s: 1 }  (value = n / 10^s). Returns null if not a number.
+// A lone comma with no dot is read as the decimal mark ("1,5" is one and a half), since
+// that is what a comma-decimal keyboard types into a quantity or rate box. With a dot
+// present, commas are thousands marks.
 export function parseDec(str) {
-  const t = String(str ?? '').trim().replace(/,/g, '');
+  let t = String(str ?? '').trim();
+  t = /^[+-]?\d*,\d+$/.test(t) ? t.replace(',', '.') : t.replace(/,/g, '');
   const m = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(t);
   if (!m || (m[2] === '' && (m[3] ?? '') === '')) return null;
   const frac = m[3] ?? '';
@@ -65,18 +69,30 @@ function scaled(n, dp) {
 }
 
 // "1,234.56" or "(1,234.56)" -> 123456. Returns null if not a number.
-export function parseAmount(str, currency) {
+// decimalComma: true or false when the convention is known (a whole CSV column); leave out to work it out per value.
+export function parseAmount(str, currency, { decimalComma } = {}) {
   let t = String(str ?? '').trim();
   let neg = false;
   if (/^\(.*\)$/.test(t)) { neg = true; t = t.slice(1, -1); }
   t = t.replace(/[^\d.,+-]/g, '');
   // Decimal comma ("1.234,56", "12,50"): the last separator is the decimal point when
   // both kinds are present, or when a lone comma is followed by one or two digits.
+  // Work out which mark is the decimal point, then hand parseDec a plain "1234.56".
+  const d = decimals(currency);
   const lastDot = t.lastIndexOf('.'), lastComma = t.lastIndexOf(',');
-  if (lastComma > lastDot && (lastDot >= 0 || (/^[+-]?\d+,\d{1,2}$/.test(t)))) t = t.replace(/\./g, '').replace(',', '.');
+  const commas = (t.match(/,/g) || []).length, dots = (t.match(/\./g) || []).length;
+  let commaIsDecimal;
+  if (decimalComma !== undefined) commaIsDecimal = decimalComma;          // the caller knows the file's convention
+  else if (lastDot >= 0 && lastComma >= 0) commaIsDecimal = lastComma > lastDot; // both present: the last one is the decimal mark
+  else if (commas === 1) {
+    const after = t.length - lastComma - 1;
+    commaIsDecimal = after <= 2 || /^[+-]?0,/.test(t) || (d === 3 && after === 3); // "12,50", "0,125", "12,500" in a 3-decimal currency
+  } else if (commas === 0 && d === 0 && /^[+-]?\d{1,3}(\.\d{3})+$/.test(t)) commaIsDecimal = true; // "1.500" yen: the dots are thousands marks
+  else commaIsDecimal = false;
+  t = commaIsDecimal ? t.replace(/\./g, '').replace(',', '.') : t.replace(/,/g, '');
+  if (dots > 1 && !commaIsDecimal) return null;
   const p = parseDec(t);
   if (!p) return null;
-  const d = decimals(currency);
   const v = p.s <= d ? p.n * 10n ** BigInt(d - p.s) : divRound(p.n, 10n ** BigInt(p.s - d));
   return Number(neg ? -v : v);
 }

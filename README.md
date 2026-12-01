@@ -45,7 +45,7 @@ node tests/e2e/smoke.mjs
 node tests/e2e/uat.mjs
 ```
 
-The first runs the accounting, sync, email, bill-reading and helper logic in Node, including one regression test per bug found so far. The second drives one long everyday flow in a headless browser. The third is the acceptance run: 44 named steps across every feature area, with stand-ins for Google Drive, Gmail and the rate service, reporting each step as PASS or FAIL. Both browser runs need Playwright.
+The first runs the accounting, sync, email, bill-reading and helper logic in Node, including one regression test per bug found so far. The second drives one long everyday flow in a headless browser. The third is the acceptance run: 46 named steps across every feature area, with stand-ins for Google Drive, Gmail and the rate service, reporting each step as PASS or FAIL. Both browser runs need Playwright.
 
 ## Things to know
 

@@ -46,7 +46,8 @@ test('a journal to a home-currency bank account moves the bank balance shown', (
 
 test('half-typed quantities and blank rates do not break the books', () => {
   for (const qty of ['.', '-', '', 'abc', undefined]) assert.equal(lineEntered({ qty, unitPrice: 500 }), 0);
-  assert.equal(lineEntered({ qty: '1,5', unitPrice: 1000 }), 15000); // a comma in a quantity is read as a thousands mark, as before
+  assert.equal(lineEntered({ qty: '1,5', unitPrice: 1000 }), 1500);   // one and a half, as a comma-decimal keyboard types it
+  assert.equal(lineEntered({ qty: '1,234.5', unitPrice: 100 }), 123450); // with a dot present, the comma is a thousands mark
   const c = co();
   c.contacts.push({ id: 'k', name: 'K' });
   c.invoices.push({ id: 'd', kind: 'bill', credit: false, contactId: 'k', date: '2026-01-01', currency: 'USD', rate: '', status: 'draft', taxMode: 'none', lines: [{ qty: '.', unitPrice: 100, accountId: acc(c, '6250') }] });
@@ -165,4 +166,127 @@ test('contact company and recipient on invoices, emails and matching', () => {
   assert.equal(contactForLine(c, { id: 'l', description: 'FPS ACME HOLDINGS LTD 123', amount: 5000 }).contactId, 'k');
   assert.equal(suggest(c, a, { id: 'l', bankAccountId: 'bank', date: '2026-01-05', amount: 5000, description: 'ACME HOLDINGS LTD', reference: '' })[0].score, 85);
   assert.deepEqual(resolveSupplier(c, { supplierName: 'Acme Holdings Limited', unsure: [] }), { contactId: 'k' });
+});
+
+// ---- second review round ----
+import { parseDec, mulDec } from '../js/core/money.js';
+import { nameFromBankText } from '../js/core/suggest.js';
+import { validateInvoice } from '../js/core/validate.js';
+import { runTool } from '../js/core/helpertools.js';
+
+test('decimal commas in quantities, rates and tax percents', () => {
+  assert.deepEqual(parseDec('1,5'), { n: 15n, s: 1 });
+  assert.deepEqual(parseDec('7,8'), { n: 78n, s: 1 });
+  assert.deepEqual(parseDec('1,234.5'), { n: 12345n, s: 1 });
+  assert.deepEqual(parseDec('1,234,567'), { n: 1234567n, s: 0 }); // several commas: thousands marks
+  assert.equal(mulDec(10000, '0,5'), 5000);
+  const c = co(); c.contacts.push({ id: 'k', name: 'K' });
+  const inv = { id: 'i', kind: 'sale', credit: false, contactId: 'k', date: '2026-01-01', currency: 'USD', rate: '7,8', status: 'approved', taxMode: 'none', lines: [{ qty: '2,5', unitPrice: 10000, accountId: acc(c, '4000') }] };
+  validateInvoice(c, inv);
+  c.invoices.push(inv);
+  assert.equal(analyse(c).docs.get('i').baseTotal, 195000); // 2.5 x 100.00 USD x 7.8
+});
+
+test('amounts: currency-aware decimal marks', () => {
+  assert.equal(parseAmount('0,125', 'KWD'), 125);        // 0.125 dinar
+  assert.equal(parseAmount('12,500', 'KWD'), 12500);     // 12.500 dinar: three decimals
+  assert.equal(parseAmount('12,500', 'USD'), 1250000);   // twelve thousand five hundred dollars
+  assert.equal(parseAmount('0,125', 'USD'), 13);         // a leading "0," is always a decimal: 0.125 rounds to 0.13
+  assert.equal(parseAmount('1.500', 'JPY'), 1500);
+  assert.equal(parseAmount('1500', 'JPY'), 1500);
+  assert.equal(parseAmount('1.5', 'USD'), 150);
+  assert.equal(parseAmount('1.2.3', 'USD'), null);
+  for (const [text, want] of [['1,5', 150], ['0,5', 50], ['1,00', 100], ['12,345', 1234500], ['1,234.56', 123456], ['1.234,56', 123456], ['(12,50)', -1250], ['-3,5', -350]]) assert.equal(parseAmount(text, 'EUR'), want, text);
+  // one convention per CSV file
+  const euro = parseCsv('Datum;Text;Betrag\n01.12.2026;A;1.234,56\n02.12.2026;B;-1.000\n03.12.2026;C;12');
+  assert.deepEqual(rowsToLines(euro, { ...guessMapping(euro), date: 0, description: [1], amount: 2 }, 'EUR').lines.map((l) => l.amount), [123456, -100000, 1200]);
+  const us = parseCsv('Date,Text,Amount\n01/12/2026,A,"1,234.56"\n02/12/2026,B,-1.000\n03/12/2026,C,12');
+  assert.deepEqual(rowsToLines(us, { ...guessMapping(us), date: 0, description: [1], amount: 2 }, 'USD').lines.map((l) => l.amount), [123456, -100, 1200]);
+});
+
+test('bank-line names: junk is never "sure"', () => {
+  for (const text of ['PAYMENT THANK YOU', 'ATM WITHDRAWAL CENTRAL HK', 'CHEQUE DEPOSIT QUEENS ROAD', 'OPENING BALANCE', 'BALANCE BROUGHT FORWARD', 'FX CONVERSION USD HKD', 'STRIPE PAYOUT', 'DIRECT DEBIT HMRC VAT', 'POS 4421 STARBUCKS']) {
+    assert.equal(nameFromBankText(text).sure, false, text);
+  }
+  assert.equal(nameFromBankText('PAYMENT THANK YOU').name, '');
+  assert.equal(nameFromBankText('OPENING BALANCE').name, '');
+  assert.deepEqual(nameFromBankText('FPS TRANSFER BRIGHT SIGNS LTD 20261201 REF77'), { name: 'Bright Signs Ltd', sure: true }); // company ending
+  assert.deepEqual(nameFromBankText('Payment from John Smith'), { name: 'John Smith', sure: true });                              // payer marked
+  assert.equal(nameFromBankText('JOHN SMITH 1234').sure, false);                                                                 // no ending, no marker: a guess
+});
+
+test('supplier: Group or Company is not the same business; names under "Bill to" are not the supplier', () => {
+  const c = co();
+  c.contacts.push({ id: 'g', name: 'ABC Group' }, { id: 'j', name: 'John Tan' }, { id: 'l', name: 'Lee Trading Ltd' });
+  for (const name of ['ABC Company Limited', 'ABC Co', 'ABC Holdings']) {
+    const r = resolveSupplier(c, { supplierName: name, unsure: [] });
+    assert.equal(r.contactId, undefined, name);
+    assert.equal(r.similarId, 'g', name);
+  }
+  assert.deepEqual(resolveSupplier(c, { supplierName: 'LEE TRADING LIMITED', unsure: [] }), { contactId: 'l' });
+  const ctx = { contacts: c.contacts, baseCurrency: 'HKD' };
+  const a = parseBillText('Bright Print Co\nInvoice No: 5\nBill to: John Tan\nTotal 10.00', ctx);
+  assert.equal(a.supplierName, 'Bright Print Co');
+  const b = parseBillText('Bright Print Co\nBill to:\nJohn Tan\nTotal 10.00', ctx);
+  assert.equal(b.supplierName, 'Bright Print Co');
+  const far = parseBillText(['Some Header', '1', '2', '3', '4', '5', '6', '7', '8', 'Agent: Lee Trading Ltd', 'Total 10.00'].join('\n'), ctx);
+  assert.equal(far.supplierName, 'Lee Trading Ltd');
+  assert.ok(far.unsure.includes('supplier')); // named, but far down the page: flagged
+  const top = parseBillText('Lee Trading Ltd\nTotal 10.00', ctx);
+  assert.ok(!top.unsure.includes('supplier'));
+});
+
+test('sync: an edit saved during a download is a conflict, not a loss; meta writes do not interleave', async () => {
+  const files = new Map(); let n = 0, gate, release;
+  const put = (f) => { f.headRevisionId = 'r' + ++n; files.set(f.id, f); return { ...f }; };
+  const drive = {
+    ensureFolder: async (name) => ([...files.values()].find((f) => f.folder && f.name === name) || put({ id: 'd' + ++n, name, folder: true })).id,
+    listCompanyFiles: async () => [...files.values()].filter((f) => !f.folder).map((f) => ({ ...f })),
+    createFile: async (parent, name, companyId, body) => put({ id: 'f' + ++n, name, body, appProperties: { companyId } }),
+    updateFile: async (id, name, body) => put({ ...files.get(id), name, body }),
+    getFile: async (id) => (files.has(id) ? { ...files.get(id) } : null),
+    download: async (id) => { if (gate) await gate; return JSON.parse(files.get(id).body); }, copyFile: async () => ({}),
+  };
+  const store = new Map();
+  const slow = { get: async (k) => { await new Promise((r) => setTimeout(r, 1)); return store.get(k); }, set: async (k, v) => { await new Promise((r) => setTimeout(r, 1)); store.set(k, v); } };
+  const sync = createSync({ drive, meta: slow, today: () => '2026-12-01' });
+  const c = newCompany({ name: 'Co' });
+  await sync.push(c);
+  const file = [...files.values()].find((f) => !f.folder);
+  put({ ...file, body: JSON.stringify({ ...c, name: 'changed elsewhere' }) });
+
+  gate = new Promise((r) => { release = r; });
+  const pulling = sync.pull(c);
+  await new Promise((r) => setTimeout(r, 10));
+  await sync.markDirty(c.id);         // an edit is saved here while the download is still running
+  release(); gate = null;
+  assert.equal((await pulling).status, 'conflict');
+  assert.equal((await sync.getState(c.id)).dirty, true);
+
+  // many markDirty calls racing an upload never lose the new revision
+  await sync.push({ ...c, name: 'mine' }, { force: true });
+  const racing = [sync.markDirty(c.id), sync.push({ ...c, name: 'mine 2' }), sync.markDirty(c.id), sync.markDirty(c.id)];
+  await Promise.all(racing);
+  const head = [...files.values()].find((f) => !f.folder).headRevisionId;
+  assert.equal((await sync.getState(c.id)).revision, head);
+  assert.notEqual((await sync.push({ ...c, name: 'mine 3' })).status, 'conflict');
+});
+
+test('checks and helper: credit notes are not late invoices; foreign bank wording; documents without a number', () => {
+  const c = co();
+  c.contacts.push({ id: 'k', name: 'Acme Ltd' });
+  const inv = (o) => ({ kind: 'sale', credit: false, contactId: 'k', date: '2026-10-01', dueDate: '2026-10-15', currency: 'HKD', rate: '1', status: 'approved', taxMode: 'none', lines: [{ description: 'x', qty: '1', unitPrice: 10000, accountId: acc(c, '4000') }], ...o });
+  c.invoices.push(inv({ id: 'i', number: 'INV-1' }), inv({ id: 'cn', number: 'CN-1', credit: true, lines: [{ description: 'c', qty: '1', unitPrice: 5000, accountId: acc(c, '4000') }] }),
+    inv({ id: 'nb', kind: 'bill', number: '', date: '2026-11-05', dueDate: '2026-12-31' }));
+  c.journals.push({ id: 'j', date: '2026-10-01', narration: 'USD opening', lines: [{ accountId: 'usd', debit: 780000 }, { accountId: acc(c, '3200'), credit: 780000 }] });
+  const a = analyse(c), j = buildJournals(c, a);
+  const found = runChecks(c, a, j, '2026-12-01');
+  const late = found.find((f) => /Customers are late/.test(f.title));
+  assert.ok(late.examples.length === 1 && late.examples[0].includes('INV-1'));
+  const fxNote = found.find((f) => /shows no USD/.test(f.title));
+  assert.match(fxNote.detail, /manual journal, which records only the HKD value/);
+  const x = { company: c, analysis: a, journals: j, today: '2026-12-01' };
+  assert.deepEqual(runTool('get_overview', {}, x).invoices_by_state, { overdue: 1, 'credit not yet used': 1 });
+  assert.equal(runTool('get_document', { contact: 'acme', on: '2026-11-05' }, x).documents[0].type, 'bill');
+  assert.equal(runTool('list_documents', { kind: 'invoice', state: 'owing' }, x).rows.length, 2);
 });

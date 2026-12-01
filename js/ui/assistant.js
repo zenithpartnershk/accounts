@@ -19,10 +19,10 @@ const SCREENS = { dashboard: 'Dashboard', sales: 'Invoices', bills: 'Bills', rep
   reports: 'Reports', accounts: 'Chart of accounts', journals: 'Manual journals', settings: 'Settings', companies: 'Companies' };
 
 // Docked help panel. The conversation lives in the parent so it survives page changes.
-export function HelpPanel({ route, chat, setChat, onClose }) {
+// `busy` is held by the parent with the chat, so closing and reopening the panel mid-answer cannot start a second question.
+export function HelpPanel({ route, chat, setChat, busy, setBusy, onClose }) {
   const company = state.company;
   const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState('');
   const [access, setAccess] = useState(() => booksAccess(company.id));
   const end = useRef(null);
@@ -36,7 +36,7 @@ export function HelpPanel({ route, chat, setChat, onClose }) {
   const ask = async (q) => {
     const question = q.trim();
     if (!question || busy) return;
-    const history = [...chat.filter((m) => !m.error), { role: 'user', text: question }];
+    const history = [...chat.filter((m) => !m.error && !m.pending && m.text), { role: 'user', text: question }];
     setChat([...history, { role: 'assistant', text: '', pending: true }]);
     setText('');
     setBusy(true);

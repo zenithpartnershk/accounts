@@ -1,4 +1,4 @@
-import { html, render, useState, useStore, useRoute, go, fmt, fmtDate, base, contactName, bankAccounts, act, Toasts, Modal, Page } from './lib.js';
+import { html, render, useState, useEffect, useStore, useRoute, go, fmt, fmtDate, base, contactName, bankAccounts, act, toast, Toasts, Modal, Page } from './lib.js';
 import { init, state, closeCompany, resolveConflict, connectDrive, pushNow, sendInvoiceEmail, canSendMail, today } from '../store/store.js';
 import { balances, profitAndLoss, aged, fyStart } from '../core/reports.js';
 import { InvoiceList, InvoiceEditor, InvoicePrint, RepeatingList, RepeatingEditor, Badge } from './invoices.js';
@@ -47,7 +47,16 @@ function Dashboard() {
   const costRows = topCosts(c, s.journals, period), customers = topCustomers(c, s.journals, period), incomeBy = incomeByAccount(c, s.journals, period);
   const month = (m) => `${m.label} ${m.year}`;
   const none = (list, ...keys) => list.every((r) => keys.every((k) => !r[k]));
-  const sendHeld = () => confirm(`Email ${s.mailHeld.length} invoice(s) now?`) && act(async () => { for (const d of [...s.mailHeld]) await sendInvoiceEmail(d.inv.id); }, 'Sent');
+  // Send every held invoice that can be sent; say which ones could not.
+  const sendHeld = () => confirm(`Email ${s.mailHeld.length} invoice(s) now?`) && act(async () => {
+    const failed = [];
+    let sent = 0;
+    for (const d of [...s.mailHeld]) {
+      try { await sendInvoiceEmail(d.inv.id); sent++; } catch (e) { failed.push(`${d.inv.number || contactName(d.inv.contactId)}: ${e.message}`); }
+    }
+    if (failed.length) throw new Error(`${sent} sent. Not sent: ${failed.join(' ')}`);
+    toast(`${sent} sent`);
+  });
 
   return html`<${Page} title=${c.name}>
     ${s.mailHeld.length > 0 && html`<div class="banner">
@@ -134,6 +143,9 @@ function App() {
   const route = useRoute();
   const [helpOpen, setHelpOpen] = useState(false);
   const [chat, setChat] = useState([]);
+  const [helpBusy, setHelpBusy] = useState(false);
+  // A conversation belongs to one company: never carry it, or its answers, into another.
+  useEffect(() => { setChat([]); }, [s.company?.id]);
   if (!s.ready) return html`<div class="loading">Loading…</div>`;
   if (!s.company) return html`<div class="solo"><header class="solo-head"><span class="brand">Zenith Accounts</span><${DriveStatus} /></header><${Companies} /><${Toasts} /></div>`;
   return html`<div class="shell ${helpOpen ? 'with-help' : ''}">
@@ -145,7 +157,7 @@ function App() {
       <${DriveStatus} />
     </nav>
     <main><${Screen} route=${route} /></main>
-    ${helpOpen && html`<${HelpPanel} route=${route} chat=${chat} setChat=${setChat} onClose=${() => setHelpOpen(false)} />`}
+    ${helpOpen && html`<${HelpPanel} key=${s.company.id} route=${route} chat=${chat} setChat=${setChat} busy=${helpBusy} setBusy=${setHelpBusy} onClose=${() => setHelpOpen(false)} />`}
     ${s.conflict && html`<${Modal} title="Two different copies" onClose=${() => {}}>
       <p>The copy in Google Drive was changed somewhere else (last saved ${fmtDate((s.conflict.remote.modifiedTime || '').slice(0, 10))}), and this device also has changes that were not uploaded.</p>
       <p>Pick the one to keep. The other is replaced. Drive keeps older versions of the file for a while, and a daily copy sits in Zenith Accounts/backups.</p>

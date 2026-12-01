@@ -59,7 +59,7 @@ Contacts, accounts, journals
 - Contacts holds customers and suppliers together. Each contact has a name (how it appears in lists), and optionally a company name and a recipient name. On an invoice the company name is printed (the contact name if there is none) with "Attn:" and the recipient under it. Invoice emails greet the recipient.
 - Accounts is the chart of accounts. New account adds one. Accounts in use cannot be deleted, only archived. System accounts (receivable, payable, tax, exchange, retained earnings) cannot be deleted.
 - Journals are manual double entries, for opening balances, accruals and corrections. Debits must equal credits.
-- Opening balances: for a bank account, use Receive money coded to the "Opening Balances" account; for other balances, use a manual journal against "Opening Balances".
+- Opening balances: for a bank account, always use Receive money coded to the "Opening Balances" account (a manual journal does not record a foreign bank account's own-currency amount); for other balances, use a manual journal against "Opening Balances".
 
 Tax
 - Settings > Tax rates: add each rate (name and percent). Lines then get a tax choice, and each document can be tax exclusive, tax inclusive or no tax.

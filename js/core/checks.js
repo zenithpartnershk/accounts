@@ -35,7 +35,7 @@ export function runChecks(company, analysis, journals, today) {
     const x = bal.get(b.id) || { amount: 0, f: 0 };
     const cur = bankCurrency(company, b.id);
     if (x.f < 0) add('check', `${b.name} shows a negative balance`, `The books say ${money(x.f, cur)}. Unless this is an overdraft, a receipt is probably missing or a payment was entered twice.`);
-    if (cur !== B && x.f === 0 && Math.abs(x.amount) > 0) add('check', `${b.name} is empty in ${cur} but still carries ${money(x.amount)} in the books`, 'Exchange differences have built up. Post a manual journal between this bank account and Foreign Exchange Gain or Loss to clear it.');
+    if (cur !== B && x.f === 0 && Math.abs(x.amount) > 0) add('check', `${b.name} shows no ${cur} but carries ${money(x.amount)} in the books`, `Either exchange differences have built up, or money was put into this account with a manual journal, which records only the ${B} value. For money actually held, use Receive money on the bank account so the ${cur} amount is recorded; for leftover differences, post a manual journal against Foreign Exchange Gain or Loss.`);
     if (!company.bankLines.some((l) => l.bankAccountId === b.id) && journals.some((j) => j.lines.some((l) => l.accountId === b.id))) {
       add('info', `No bank statement has been imported for ${b.name}`, 'Payments are recorded but nothing has been checked against the bank. Import a statement and reconcile.');
     }
@@ -48,9 +48,9 @@ export function runChecks(company, analysis, journals, today) {
   const ar = aged(company, analysis, 'sale', today), ap = aged(company, analysis, 'bill', today);
   const lateIn = ar.total - ar.buckets[0], lateOut = ap.total - ap.buckets[0];
   if (lateIn > 0) add('check', `Customers are late paying ${money(lateIn)}`, `Of this, ${money(ar.buckets[3] + ar.buckets[4])} is more than 60 days late. If some of these were in fact paid, the payment has not been recorded or reconciled.`,
-    ar.rows.flatMap((r) => r.docs.filter((d) => d.bucket > 0).map((d) => `${docName(d.inv)}: ${money(d.amount)}, ${d.late} days late`)));
+    ar.rows.flatMap((r) => r.docs.filter((d) => d.bucket > 0 && !d.inv.credit).map((d) => `${docName(d.inv)}: ${money(d.amount)}, ${d.late} days late`)));
   if (lateOut > 0) add('check', `You are late paying suppliers ${money(lateOut)}`, 'If these were paid, record the payments or reconcile the bank lines.',
-    ap.rows.flatMap((r) => r.docs.filter((d) => d.bucket > 0).map((d) => `${docName(d.inv)}: ${money(d.amount)}, ${d.late} days late`)));
+    ap.rows.flatMap((r) => r.docs.filter((d) => d.bucket > 0 && !d.inv.credit).map((d) => `${docName(d.inv)}: ${money(d.amount)}, ${d.late} days late`)));
 
   const wrongSide = [], control = [];
   const controlIds = new Set(['ar', 'ap', 'retained'].map((k) => sysAccount(company, k)));

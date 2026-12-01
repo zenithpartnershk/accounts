@@ -12,7 +12,13 @@ const NOISE = new Set(('fps faster payment payments transfer trf tfr tt pymt pay
   + 'remittance remit hkd usd eur gbp sgd aud cny jpy txn transaction no number id acct account a/c the of for and').split(' '));
 // Words that describe what was bought rather than who was paid.
 const GENERIC = new Set(('rent rental office fee fees charge charges interest salary salaries payroll wages tax taxes insurance subscription subscriptions service services monthly annual '
-  + 'refund rebate dividend loan repayment cash petty expenses expense utilities electricity water gas internet phone mobile postage courier stationery supplies bank commission').split(' '));
+  + 'refund rebate dividend loan repayment cash petty expenses expense utilities electricity water gas internet phone mobile postage courier stationery supplies bank commission '
+  + 'balance opening closing brought carried forward thank you thanks conversion exchange fx payout settlement branch road street avenue central vat gst hmrc ird').split(' '));
+// Legal-form endings only. Two names that differ just by these are the same business; "Group" or "Holdings" may be a different one.
+const LEGAL_WORDS = new Set(['ltd', 'limited', 'inc', 'incorporated', 'llc', 'llp', 'plc', 'pte', 'pty', 'corp', 'corporation', 'gmbh', 'sdn', 'bhd']);
+const legalKey = (name) => clean(name).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w && !LEGAL_WORDS.has(w)).join(' ');
+// Wording that says a name follows: a payee or payer, not a description.
+const PAYEE_MARK = /\b(fps|from|payee|beneficiary|favour of|favor of|b\/o|paid to|pay to)\b/i;
 const SUFFIX = /\b(ltd|limited|inc|incorporated|llc|llp|plc|pte|pty|corp|corporation|co|company|gmbh|sa|bv|ag|sdn|bhd|lp|group|holdings|partners|associates)\b\.?/i;
 const SUFFIX_WORDS = new Set(['ltd', 'limited', 'inc', 'incorporated', 'llc', 'llp', 'plc', 'pte', 'pty', 'corp', 'corporation', 'co', 'company', 'gmbh', 'sdn', 'bhd', 'group', 'holdings']);
 
@@ -34,8 +40,10 @@ export function nameFromBankText(text) {
   const name = titleCase(picked.join(' ')).slice(0, 80);
   const hasSuffix = SUFFIX.test(name);
   const allReal = picked.every((w) => !GENERIC.has(w.toLowerCase()));
-  // Sure only when it looks like a proper name: a company ending, or two to five words none of which is a generic word.
-  const sure = (hasSuffix && real.length >= 1 && picked.length <= 6) || (allReal && picked.length >= 2 && picked.length <= 5 && real.join('').length >= 6);
+  // Sure only when it reads as a proper name: it has a company ending, or the bank line marks a payer or payee
+  // ("FPS", "from") and what follows is two to five words none of which is a generic word. Anything else is a guess.
+  const marked = PAYEE_MARK.test(String(text || ''));
+  const sure = (hasSuffix && real.length >= 1 && picked.length <= 6) || (marked && allReal && picked.length >= 2 && picked.length <= 5 && real.join('').length >= 6);
   return { name, sure };
 }
 
@@ -128,9 +136,7 @@ export function resolveSupplier(company, ex) {
   if (exact) return { contactId: exact.id };
   const similar = similarContact(company, name);
   if (similar) {
-    const b = tokens(name).join(' ');
-    const a = [similar.name, similar.company].map((x) => tokens(x).join(' ')).find((x) => x === b) || tokens(similar.name).join(' ');
-    if (a === b) return { contactId: similar.id }; // differs only by Ltd / Limited, case or punctuation
+    if ([similar.name, similar.company].some((x) => x && legalKey(x) === legalKey(name))) return { contactId: similar.id }; // differs only by Ltd / Limited, case or punctuation
     return { flag: `The bill says "${name}", which is close to your contact "${similar.name}" but not the same. Use that contact, or add this one as new.`, name, similarId: similar.id };
   }
   if ((ex.unsure || []).includes('supplier')) return { flag: `The supplier name was not read with confidence: "${name}". Check it before adding the contact.`, name };

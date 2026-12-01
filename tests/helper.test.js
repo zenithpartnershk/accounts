@@ -104,7 +104,9 @@ test('tools: figures match the books and nothing is changed', () => {
   const doc = runTool('get_document', { number: 'inv-0001' }, x).documents[0];
   assert.equal(doc.lines[0].account, '4000 Sales');
   assert.deepEqual(doc.payments_and_credits, [{ date: '2026-11-10', amount: '400.00', type: 'payment' }]);
-  assert.match(runTool('get_document', { number: 'NOPE' }, x).error, /No document numbered/);
+  assert.match(runTool('get_document', { number: 'NOPE' }, x).error, /No such document/);
+  assert.match(runTool('get_document', {}, x).error, /Give a number, or a contact and a date/);
+  assert.equal(runTool('get_document', { contact: 'paper', on: '2026-11-03' }, x).documents[0].number, 'B-1'); // found without a number
 
   const tx = runTool('account_transactions', { account: 'office' }, x);
   assert.equal(tx.account, '6200 Office Expenses');

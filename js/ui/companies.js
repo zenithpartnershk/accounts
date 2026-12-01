@@ -1,4 +1,4 @@
-import { html, useState, useEffect, useStore, go, fmtDate, base, act, toast, download, Field, Page, Empty, CurrencySelect, CURRENCIES, shrinkImage } from './lib.js';
+import { html, useState, useEffect, useRef, useStore, go, fmtDate, base, act, toast, download, Field, Page, Empty, CurrencySelect, CURRENCIES, shrinkImage } from './lib.js';
 import { state, update, uid, openCompany, createCompany, importCompany, removeCompany, clientId, setClientId, connectDrive, disconnectDrive,
   listRemote, openRemote, mailEnabled, canSendMail } from '../store/store.js';
 import { DEFAULT_EMAIL } from '../core/email.js';
@@ -73,7 +73,12 @@ export function Companies() {
 export function Settings() {
   const s = useStore();
   const c = s.company;
-  const [f, setF] = useState(() => structuredClone({ name: c.name, logo: null, paymentProfiles: [], ...c.settings, email: { ...DEFAULT_EMAIL, bccSelf: '', ...(c.settings.email || {}) } }));
+  const seed = () => structuredClone({ name: c.name, logo: null, paymentProfiles: [], ...c.settings, email: { ...DEFAULT_EMAIL, bccSelf: '', ...(c.settings.email || {}) } });
+  const [f, setF] = useState(seed);
+  // What the form started from. Only fields changed since then are written, so settings that moved
+  // underneath an open form (an invoice number used, a newer copy from Drive) are never put back.
+  const start = useRef(null);
+  if (!start.current) start.current = seed();
   const [cid, setCid] = useState(clientId());
   const [akey, setAkey] = useState(claudeKey());
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -92,7 +97,15 @@ export function Settings() {
     settings.fyStartMonth = +settings.fyStartMonth;
     settings.lockDate = settings.lockDate || null;
     for (const p of settings.paymentProfiles) if (!p.name.trim() || !p.text.trim()) throw new Error('Each set of payment details needs a name and some text.');
-    await update((d) => { d.name = name.trim(); d.settings = settings; });
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const { name: name0, ...before } = start.current;
+    await update((d) => {
+      if (name.trim() !== name0) d.name = name.trim();
+      for (const k of Object.keys(settings)) if (!same(settings[k], before[k])) d.settings[k] = settings[k];
+    });
+    const fresh = structuredClone({ name: state.company.name, logo: null, paymentProfiles: [], ...state.company.settings, email: { ...DEFAULT_EMAIL, bccSelf: '', ...(state.company.settings.email || {}) } });
+    start.current = fresh;
+    setF(structuredClone(fresh));
   }, 'Settings saved');
 
   const mailOn = mailEnabled() && canSendMail();

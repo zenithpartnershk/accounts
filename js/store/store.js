@@ -36,7 +36,9 @@ const sync = createSync({ drive, meta: { get: idb.getMeta, set: idb.setMeta }, t
 function setCompany(doc) {
   const analysis = doc ? analyse(doc) : null;
   const journals = doc ? buildJournals(doc, analysis) : null;
-  const held = doc ? emailQueue(doc, analysis, today(), daysBetween).held : [];
+  // Waiting to be emailed and needing the user: old ones and ones with no address always; all of them while Gmail is not connected.
+  const queue = doc ? emailQueue(doc, analysis, today(), daysBetween) : { auto: [], held: [] };
+  const held = drive.canSendMail() ? queue.held : [...queue.auto, ...queue.held];
   state.company = doc;
   state.analysis = analysis;
   state.journals = journals;
@@ -75,7 +77,7 @@ export async function closeCompany() {
 }
 
 // Work that falls due when the books are opened: repeating invoices, then email.
-async function housekeeping() {
+export async function housekeeping() {
   if (!state.company) return;
   const probe = structuredClone(state.company);
   // Dry run first, noting which day rates the due invoices want; fetch those, then run for real.

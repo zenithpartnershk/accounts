@@ -160,15 +160,15 @@ export function AccountSelect({ value, onChange, filter, placeholder = 'Account'
 
 export function ContactSelect({ value, onChange, ...rest }) {
   const list = [...state.company.contacts].sort((a, b) => a.name.localeCompare(b.name));
-  const pick = async (v) => {
+  const pick = async (v, el) => {
     if (v !== '+') return onChange(v || null);
     const name = prompt('New contact name');
-    if (!name?.trim()) return;
+    if (!name?.trim()) { el.value = value || ''; return; } // cancelled: show the contact that is still chosen
     const id = uid();
     await update((c) => { c.contacts.push({ id, name: name.trim(), email: '', address: '' }); });
     onChange(id);
   };
-  return html`<select ...${rest} value=${value || ''} onChange=${(e) => pick(e.target.value)}>
+  return html`<select ...${rest} value=${value || ''} onChange=${(e) => pick(e.target.value, e.target)}>
     <option value="">Contact</option>
     ${list.map((c) => html`<option value=${c.id}>${c.name}</option>`)}
     <option value="+">+ New contact…</option>
