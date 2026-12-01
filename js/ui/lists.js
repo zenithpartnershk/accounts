@@ -16,12 +16,12 @@ export function Contacts() {
     const k = d.inv.contactId + d.inv.kind;
     owing.set(k, (owing.get(k) || 0) + (d.inv.credit ? -1 : 1) * (d.baseTotal - d.settlements.reduce((t, x) => t + x.base, 0)));
   }
-  const rows = s.company.contacts.filter((c) => c.name.toLowerCase().includes(q.toLowerCase())).sort((a, b) => a.name.localeCompare(b.name));
-  return html`<${Page} title="Contacts" actions=${html`<button class="primary" onClick=${() => setEdit({ id: uid(), name: '', email: '', address: '', taxNumber: '' })}>New contact</button>`}>
+  const rows = s.company.contacts.filter((c) => `${c.name} ${c.company || ''} ${c.recipient || ''} ${c.email || ''}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => a.name.localeCompare(b.name));
+  return html`<${Page} title="Contacts" actions=${html`<button class="primary" onClick=${() => setEdit({ id: uid(), name: '', company: '', recipient: '', email: '', address: '', taxNumber: '' })}>New contact</button>`}>
     <div class="toolbar"><span /><input type="search" placeholder="Search" value=${q} onInput=${(e) => setQ(e.target.value)} /></div>
     ${rows.length ? html`<table class="grid click">
-      <thead><tr><th>Name</th><th>Email</th><th class="num">They owe you (${base()})</th><th class="num">You owe them (${base()})</th></tr></thead>
-      <tbody>${rows.map((c) => html`<tr key=${c.id} onClick=${() => setEdit(structuredClone(c))}><td>${c.name}</td><td>${c.email}</td>
+      <thead><tr><th>Name</th><th>Company</th><th>Recipient</th><th>Email</th><th class="num">They owe you (${base()})</th><th class="num">You owe them (${base()})</th></tr></thead>
+      <tbody>${rows.map((c) => html`<tr key=${c.id} onClick=${() => setEdit(structuredClone(c))}><td>${c.name}</td><td>${c.company}</td><td>${c.recipient}</td><td>${c.email}</td>
         <td class="num">${owing.get(c.id + 'sale') ? fmt(owing.get(c.id + 'sale'), base()) : ''}</td>
         <td class="num">${owing.get(c.id + 'bill') ? fmt(owing.get(c.id + 'bill'), base()) : ''}</td></tr>`)}</tbody>
     </table>` : html`<${Empty}>No contacts yet. Customers and suppliers both live here.<//>`}
@@ -49,7 +49,9 @@ function ContactModal({ contact, onClose }) {
   }, 'Deleted');
   return html`<${Modal} title=${exists ? 'Edit contact' : 'New contact'} onClose=${onClose}>
     <div class="form-grid two">
-      <${Field} label="Name" class="wide"><input value=${c.name} onInput=${set('name')} /><//>
+      <${Field} label="Name" class="wide" hint="How this contact appears in lists and pick boxes"><input value=${c.name} onInput=${set('name')} /><//>
+      <${Field} label="Company name" hint="Printed on invoices. Left blank, the name above is used"><input value=${c.company || ''} onInput=${set('company')} /><//>
+      <${Field} label="Recipient name" hint="Printed as Attn: and used to greet them in emails"><input value=${c.recipient || ''} onInput=${set('recipient')} /><//>
       <${Field} label="Email" hint="Used when emailing invoices"><input type="email" value=${c.email || ''} onInput=${set('email')} /><//>
       <${Field} label="Tax number"><input value=${c.taxNumber || ''} onInput=${set('taxNumber')} /><//>
       <${Field} label="Address" class="wide"><textarea rows="3" value=${c.address || ''} onInput=${set('address')} /><//>

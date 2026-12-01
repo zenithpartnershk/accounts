@@ -55,7 +55,7 @@ export function invoiceHtml(company, d, { logoSrc = company.settings.logo } = {}
 <td style="vertical-align:top"><div style="font-size:26px;font-weight:bold;letter-spacing:.02em">${esc(docTitle(inv)).toUpperCase()}</div><table style="border-collapse:collapse;margin-top:10px">${meta}</table></td>
 <td style="vertical-align:top;text-align:right">${logoSrc ? `<img src="${esc(logoSrc)}" alt="${esc(company.name)}" style="display:block;margin:0 0 10px auto;max-height:80px;max-width:260px;height:auto;width:auto">` : ''}<div style="font-size:16px;font-weight:bold">${esc(company.name)}</div><div style="color:#444">${nl(s.address)}</div>${s.taxNumber ? `<div style="color:#444">Tax no. ${esc(s.taxNumber)}</div>` : ''}</td>
 </tr></table>
-<div style="margin:22px 0 18px"><div style="color:#666;font-size:12px;text-transform:uppercase;letter-spacing:.04em">${inv.kind === 'sale' ? 'To' : 'From'}</div><div style="font-weight:bold">${esc(contact.name)}</div><div style="color:#444">${nl(contact.address)}</div></div>
+<div style="margin:22px 0 18px"><div style="color:#666;font-size:12px;text-transform:uppercase;letter-spacing:.04em">${inv.kind === 'sale' ? 'To' : 'From'}</div><div style="font-weight:bold">${esc(contact.company || contact.name)}</div>${contact.recipient ? `<div>Attn: ${esc(contact.recipient)}</div>` : ''}<div style="color:#444">${nl(contact.address)}</div></div>
 <table style="width:100%;border-collapse:collapse"><thead><tr><th style="${th}">Description</th><th style="${th};text-align:right">Qty</th><th style="${th};text-align:right">Unit price</th>${taxed ? `<th style="${th};text-align:right">Tax</th>` : ''}<th style="${th};text-align:right">Amount</th></tr></thead><tbody>${rows}</tbody></table>
 <table style="border-collapse:collapse;margin:12px 0 0 auto">${sums}</table>
 ${inv.paymentDetails && inv.kind === 'sale' && !inv.credit ? `<div style="margin-top:26px;padding:12px 14px;background:#f2f5f6;border-top:2px solid #222"><div style="color:#666;font-size:12px;text-transform:uppercase;letter-spacing:.04em;margin-bottom:4px">Payment details</div><div>${nl(inv.paymentDetails)}</div></div>` : ''}
@@ -72,7 +72,7 @@ export function fillEmail(text, company, d) {
   const inv = d.inv;
   const contact = company.contacts.find((c) => c.id === inv.contactId) || {};
   const v = {
-    type: docTitle(inv).toLowerCase(), number: inv.number || '', company: company.name, contact: contact.name || '',
+    type: docTitle(inv).toLowerCase(), number: inv.number || '', company: company.name, contact: contact.recipient || contact.name || '', recipient: contact.recipient || '', 'contact company': contact.company || contact.name || '',
     currency: inv.currency, total: formatAmount(d.totals.total, inv.currency), 'due date': longDate(inv.dueDate), date: longDate(inv.date), reference: inv.reference || '',
     'amount due': formatAmount(d.outstanding, inv.currency),
   };

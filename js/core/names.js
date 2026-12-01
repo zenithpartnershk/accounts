@@ -1,3 +1,6 @@
+// Does the text name this contact, by its name or its company name?
+export const namesContact = (text, c) => hasName(text, c.name) || hasName(text, c.company);
+
 // Does `text` contain `name` as whole words? "Ana" must not match inside "Banana".
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function hasName(text, name) {

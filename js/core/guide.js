@@ -25,7 +25,7 @@ Invoices (money customers owe)
 - Email sends the invoice from the user's Gmail. This needs Settings > "Connect Drive and allow sending email", and the contact needs an email address.
 - Record payment: on an approved invoice, choose the bank account, date and amount. Part payments are allowed.
 - Credit notes: Invoices > New credit note. To use one against an invoice, open the invoice and press Apply credit. To refund it, open the credit note and press Record refund.
-- Payment details (bank account to pay into) show in their own box on the invoice. Sets are saved in Settings > Payment details, each optionally tied to a currency. A new invoice picks the set for its currency; it can be switched or edited on each invoice.
+- Payment details (bank accounts to pay into) show in their own box on the invoice. Sets are saved in Settings > Payment details, each optionally tied to a currency. A new invoice ticks the sets for its currency. Tick more than one on the invoice to offer the client several accounts; each is then printed under its name. The text can also be edited on each invoice.
 - The company logo is uploaded in Settings > Company and appears on printed and emailed invoices.
 
 Bills (money owed to suppliers)
@@ -56,7 +56,7 @@ Foreign currency
 - A foreign bank account is not revalued automatically. To revalue, post a manual journal to that bank account (it changes only its home-currency value).
 
 Contacts, accounts, journals
-- Contacts holds customers and suppliers together.
+- Contacts holds customers and suppliers together. Each contact has a name (how it appears in lists), and optionally a company name and a recipient name. On an invoice the company name is printed (the contact name if there is none) with "Attn:" and the recipient under it. Invoice emails greet the recipient.
 - Accounts is the chart of accounts. New account adds one. Accounts in use cannot be deleted, only archived. System accounts (receivable, payable, tax, exchange, retained earnings) cannot be deleted.
 - Journals are manual double entries, for opening balances, accruals and corrections. Debits must equal credits.
 - Opening balances: for a bank account, use Receive money coded to the "Opening Balances" account; for other balances, use a manual journal against "Opening Balances".

@@ -119,3 +119,50 @@ test('sync: a change made while an upload is in flight is not lost', async () =>
   assert.equal((await sync.getState(c.id)).dirty, false);
   assert.equal((await sync.push({ ...c, name: 'edit 2' })).status, 'clean');
 });
+
+// ---- several payment accounts on an invoice; company and recipient on contacts ----
+import { pickPaymentProfiles, paymentText, profileIds, runRecurring } from '../js/core/recurring.js';
+import { invoiceHtml, invoiceEmail } from '../js/core/email.js';
+import { resolveSupplier } from '../js/core/suggest.js';
+
+test('several payment accounts on one invoice', () => {
+  const c = co();
+  c.settings.paymentProfiles = [{ id: 'a', name: 'HSBC HKD', currency: 'HKD', text: 'HSBC 111' }, { id: 'b', name: 'FPS', currency: 'HKD', text: 'FPS id 222' },
+    { id: 'u', name: 'Citi USD', currency: 'USD', text: 'Citi 333' }, { id: 'x', name: 'Wise', currency: '', text: 'Wise 444' }];
+  assert.deepEqual(pickPaymentProfiles(c, 'HKD').map((p) => p.id), ['a', 'b']);
+  assert.deepEqual(pickPaymentProfiles(c, 'EUR').map((p) => p.id), ['x']);
+  assert.equal(paymentText(c, ['u']), 'Citi 333');                                   // one account: just its text
+  assert.equal(paymentText(c, ['b', 'a']), 'HSBC HKD\nHSBC 111\n\nFPS\nFPS id 222');  // several: each under its name, in Settings order
+  assert.equal(paymentText(c, ['gone']), '');
+  assert.deepEqual(profileIds({ paymentProfileId: 'a' }), ['a']);                    // documents saved before this change
+  assert.deepEqual(profileIds({ paymentProfileId: 'none' }), []);
+
+  c.contacts.push({ id: 'k', name: 'K' });
+  const tpl = (o) => ({ kind: 'sale', contactId: 'k', currency: 'HKD', rate: '1', taxMode: 'none', dueDays: 0, reference: '', lines: [{ description: 'R', qty: '1', unitPrice: 100, accountId: acc(c, '4000') }], ...o });
+  const rule = (id, template) => ({ id, active: true, unit: 'year', every: 1, nextDate: '2026-01-01', anchorDay: 1, createAs: 'draft', template });
+  c.recurring.push(rule('auto', tpl({})), rule('none', tpl({ paymentProfileIds: [] })), rule('pick', tpl({ paymentProfileIds: ['a', 'u'] })), rule('old', tpl({ paymentProfileId: 'b' })), rule('oldnone', tpl({ paymentProfileId: 'none' })));
+  let n = 0;
+  runRecurring(c, '2026-01-01', () => 'i' + ++n);
+  assert.deepEqual(c.invoices.map((i) => i.paymentProfileIds), [['a', 'b'], undefined, ['a', 'u'], ['b'], undefined]);
+  assert.equal(c.invoices[2].paymentDetails, 'HSBC HKD\nHSBC 111\n\nCiti USD\nCiti 333');
+  assert.equal(c.invoices[1].paymentDetails, undefined);
+});
+
+test('contact company and recipient on invoices, emails and matching', () => {
+  const c = co();
+  c.contacts.push({ id: 'k', name: 'Acme (retainer)', company: 'Acme Holdings Ltd', recipient: 'Jo Tan', email: 'jo@acme.example', address: '1 Road' }, { id: 'p', name: 'Plain Co' });
+  const inv = (id, contactId) => ({ id, kind: 'sale', credit: false, number: id, contactId, date: '2026-01-01', dueDate: '2026-01-31', currency: 'HKD', rate: '1', status: 'approved', taxMode: 'none', lines: [{ description: 'x', qty: '1', unitPrice: 5000, accountId: acc(c, '4000') }] });
+  c.invoices.push(inv('INV-1', 'k'), inv('INV-2', 'p'));
+  const a = analyse(c);
+  const page = invoiceHtml(c, a.docs.get('INV-1'));
+  assert.ok(page.includes('<div style="font-weight:bold">Acme Holdings Ltd</div><div>Attn: Jo Tan</div>'));
+  assert.ok(!page.includes('Acme (retainer)'));
+  const plain = invoiceHtml(c, a.docs.get('INV-2'));
+  assert.ok(plain.includes('<div style="font-weight:bold">Plain Co</div><div style="color:#444">'));
+  assert.ok(invoiceEmail(c, a.docs.get('INV-1')).html.includes('Hi Jo Tan,'));
+  assert.ok(invoiceEmail(c, a.docs.get('INV-2')).html.includes('Hi Plain Co,'));
+  // the company name is recognised in bank lines and on bills
+  assert.equal(contactForLine(c, { id: 'l', description: 'FPS ACME HOLDINGS LTD 123', amount: 5000 }).contactId, 'k');
+  assert.equal(suggest(c, a, { id: 'l', bankAccountId: 'bank', date: '2026-01-05', amount: 5000, description: 'ACME HOLDINGS LTD', reference: '' })[0].score, 85);
+  assert.deepEqual(resolveSupplier(c, { supplierName: 'Acme Holdings Limited', unsure: [] }), { contactId: 'k' });
+});

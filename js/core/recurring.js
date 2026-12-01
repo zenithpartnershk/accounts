@@ -29,8 +29,26 @@ export function fillPlaceholders(text, date) {
 // The saved payment details that fit a currency: an exact currency match first,
 // then a set marked for any currency.
 export function pickPaymentProfile(company, currency) {
+  return pickPaymentProfiles(company, currency)[0] || null;
+}
+
+// Every saved set that fits a currency: all sets for exactly that currency, or,
+// when there are none, all sets marked for any currency.
+export function pickPaymentProfiles(company, currency) {
   const list = company.settings.paymentProfiles || [];
-  return list.find((p) => p.currency === currency) || list.find((p) => !p.currency) || null;
+  const exact = list.filter((p) => p.currency === currency);
+  return exact.length ? exact : list.filter((p) => !p.currency);
+}
+
+// The sets chosen on a document, as ids. Older documents stored a single id.
+export const profileIds = (doc) => doc.paymentProfileIds || (doc.paymentProfileId && doc.paymentProfileId !== 'none' ? [doc.paymentProfileId] : []);
+
+// The text printed on the invoice for the chosen sets, in the order they are
+// saved in Settings. One set prints as it is; several are each headed by their name.
+export function paymentText(company, ids) {
+  const chosen = (company.settings.paymentProfiles || []).filter((p) => ids.includes(p.id));
+  if (chosen.length <= 1) return chosen[0]?.text || '';
+  return chosen.map((p) => `${p.name}\n${p.text}`).join('\n\n');
 }
 
 const MAX_PER_RUN = 60;
@@ -50,8 +68,11 @@ export function runRecurring(company, today, uid, rateFor = () => undefined) {
       const locked = company.settings.lockDate && date <= company.settings.lockDate;
       const foreign = t.currency !== company.settings.baseCurrency;
       const rate = (foreign && t.rateMode !== 'fixed' && rateFor(t.currency, date)) || t.rate;
-      const profile = t.kind !== 'sale' || t.paymentProfileId === 'none' ? null
-        : (company.settings.paymentProfiles || []).find((p) => p.id === t.paymentProfileId) || pickPaymentProfile(company, t.currency);
+      // Template: paymentProfileIds missing = match the currency; [] = none; else the chosen sets.
+      const known = new Set((company.settings.paymentProfiles || []).map((p) => p.id));
+      const chosen = profileIds(t).filter((id) => known.has(id));
+      const payIds = t.kind !== 'sale' || t.paymentProfileId === 'none' || (t.paymentProfileIds && !t.paymentProfileIds.length) ? []
+        : chosen.length ? chosen : pickPaymentProfiles(company, t.currency).map((p) => p.id);
       company.invoices.push({
         id: uid(), kind: t.kind, credit: false, recurringId: r.id,
         number: t.kind === 'sale' ? takeNumber(company, false) : '',
@@ -59,7 +80,7 @@ export function runRecurring(company, today, uid, rateFor = () => undefined) {
         currency: t.currency, rate, taxMode: t.taxMode, reference: fillPlaceholders(t.reference, date),
         status: locked ? 'draft' : r.createAs,
         ...(r.autoEmail && t.kind === 'sale' ? { emailPending: true } : {}),
-        ...(profile ? { paymentProfileId: profile.id, paymentDetails: profile.text } : {}),
+        ...(payIds.length ? { paymentProfileIds: payIds, paymentDetails: paymentText(company, payIds) } : {}),
         lines: t.lines.map((l) => ({ ...l, description: fillPlaceholders(l.description, date) })),
       });
       made++;

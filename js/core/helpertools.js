@@ -162,7 +162,7 @@ export function runTool(name, input, { company, analysis, journals, today }) {
     case 'list_contacts': {
       const owed = new Map();
       for (const d of docs) { if (d.inv.status !== 'approved') continue; const k = d.inv.contactId + d.inv.kind; owed.set(k, (owed.get(k) || 0) + (d.inv.credit ? -1 : 1) * (d.baseTotal - d.settlements.reduce((t, x) => t + x.base, 0))); }
-      return { currency: B, ...cap(company.contacts.map((c) => ({ name: c.name, has_email: !!c.email, owes_you: owed.get(c.id + 'sale') ? m(owed.get(c.id + 'sale')) : undefined, you_owe: owed.get(c.id + 'bill') ? m(owed.get(c.id + 'bill')) : undefined }))) };
+      return { currency: B, ...cap(company.contacts.map((c) => ({ name: c.name, company: c.company || undefined, recipient: c.recipient || undefined, has_email: !!c.email, owes_you: owed.get(c.id + 'sale') ? m(owed.get(c.id + 'sale')) : undefined, you_owe: owed.get(c.id + 'bill') ? m(owed.get(c.id + 'bill')) : undefined }))) };
     }
     case 'list_repeating':
       return { rows: company.recurring.map((r) => ({ contact: contact(r.template.contactId), type: r.template.kind === 'sale' ? 'invoice' : 'bill', every: `${r.every} ${r.unit}${r.every > 1 ? 's' : ''}`, next_date: r.nextDate, end_date: r.endDate || undefined,

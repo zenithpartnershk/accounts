@@ -7,7 +7,7 @@ import { convert, impliedRate } from '../core/money.js';
 import { bankCurrency } from '../core/accounts.js';
 import { addDays } from '../core/reports.js';
 import { validateInvoice, validatePayment, checkLock } from '../core/validate.js';
-import { takeNumber, stepDate, runRecurring, pickPaymentProfile } from '../core/recurring.js';
+import { takeNumber, stepDate, runRecurring, pickPaymentProfiles, profileIds, paymentText } from '../core/recurring.js';
 import { invoiceHtml, docTitle } from '../core/email.js';
 
 const WORDS = { sale: { one: 'Invoice', many: 'Invoices', path: 'sales', credit: 'Credit note' }, bill: { one: 'Bill', many: 'Bills', path: 'bills', credit: 'Supplier credit' } };
@@ -138,12 +138,12 @@ export function InvoiceEditor({ kind, id }) {
   const [doc, setDoc] = useState(() => {
     const found = c.invoices.find((i) => i.id === id);
     if (found) return structuredClone(found);
-    const profile = kind === 'sale' && id !== 'newcredit' ? pickPaymentProfile(c, c.settings.baseCurrency) : null;
+    const payIds = kind === 'sale' && id !== 'newcredit' ? pickPaymentProfiles(c, c.settings.baseCurrency).map((p) => p.id) : [];
     return {
       id: uid(), kind, credit: id === 'newcredit', number: '', reference: '', contactId: null, date: today(),
       dueDate: addDays(today(), c.settings.paymentTermsDays || 0), currency: c.settings.baseCurrency, rate: '1',
       status: 'draft', taxMode: c.settings.taxRates.length ? c.settings.defaultTaxMode : 'none', lines: [blankLine()],
-      ...(profile ? { paymentProfileId: profile.id, paymentDetails: profile.text } : {}),
+      ...(payIds.length ? { paymentProfileIds: payIds, paymentDetails: paymentText(c, payIds) } : {}),
     };
   });
   const [modal, setModal] = useState(null);
@@ -151,14 +151,19 @@ export function InvoiceEditor({ kind, id }) {
   const showPay = kind === 'sale' && !doc.credit;
   const live = useLiveRate({ from: doc.currency, to: c.settings.baseCurrency, date: doc.date, skipFirst: !isNew, enabled: doc.status !== 'void' },
     (rate) => setDoc((dd) => ({ ...dd, rate })));
+  const togglePay = (pid, on) => setDoc((dd) => {
+    const ids = profiles.map((p) => p.id).filter((x) => (x === pid ? on : profileIds(dd).includes(x)));
+    const { paymentProfileId, ...rest } = dd;
+    return { ...rest, paymentProfileIds: ids, paymentDetails: paymentText(c, ids) };
+  });
   // Changing currency also swaps the payment details, unless they were hand-edited.
   const setCurrency = (v) => setDoc((dd) => {
     const next = { ...dd, currency: v, rate: lastRate(c, v) };
-    const current = profiles.find((p) => p.id === dd.paymentProfileId);
-    if (showPay && (!dd.paymentDetails || current?.text === dd.paymentDetails)) {
-      const p = pickPaymentProfile(c, v);
-      next.paymentProfileId = p?.id || null;
-      next.paymentDetails = p?.text || '';
+    if (showPay && (!dd.paymentDetails || dd.paymentDetails === paymentText(c, profileIds(dd)))) {
+      const ids = pickPaymentProfiles(c, v).map((p) => p.id);
+      delete next.paymentProfileId;
+      next.paymentProfileIds = ids;
+      next.paymentDetails = paymentText(c, ids);
     }
     return next;
   });
@@ -260,14 +265,12 @@ export function InvoiceEditor({ kind, id }) {
 
     ${showPay && html`<div class="card"><h3>Payment details</h3>
       <div class="form-grid">
-        <${Field} label="Saved set" hint=${profiles.length ? '' : 'Add sets in Settings'}>
-          <select value=${doc.paymentProfileId || ''} disabled=${readOnly} onChange=${(e) => {
-            const p = profiles.find((x) => x.id === e.target.value);
-            setDoc({ ...doc, paymentProfileId: p?.id || null, paymentDetails: p?.text || '' });
-          }}>
-            <option value="">None</option>
-            ${profiles.map((p) => html`<option value=${p.id}>${p.name}${p.currency ? ` (${p.currency})` : ''}</option>`)}
-          </select><//>
+        <div class="field wide"><span class="label">Accounts the client can pay into</span>
+          ${profiles.length ? html`<div class="checks">${profiles.map((p) => html`<label class="check" key=${p.id}>
+            <input type="checkbox" checked=${profileIds(doc).includes(p.id)} disabled=${readOnly} onChange=${(e) => togglePay(p.id, e.target.checked)} />
+            <span>${p.name}${p.currency ? ` (${p.currency})` : ''}</span></label>`)}</div>`
+            : html`<span class="hint">None saved yet. Add them in Settings, under Payment details.</span>`}
+          ${profiles.length > 0 && html`<span class="hint">Tick one or several. Ticking rewrites the text below.</span>`}</div>
         <${Field} label="Shown on this invoice" class="wide" hint="Edits here change this invoice only">
           <textarea rows="4" value=${doc.paymentDetails || ''} disabled=${readOnly} onInput=${(e) => setDoc({ ...doc, paymentDetails: e.target.value })} /><//>
       </div>
@@ -384,6 +387,7 @@ export function InvoicePrint({ kind, id }) {
 
 // ---- repeating invoices ----
 
+const withoutLegacyPay = ({ paymentProfileId, ...rest }) => rest;
 const UNIT = { week: 'week', month: 'month', year: 'year' };
 const everyText = (r) => (r.every === 1 ? `Every ${r.unit}` : `Every ${r.every} ${r.unit}s`);
 
@@ -416,12 +420,19 @@ export function RepeatingEditor({ id }) {
   const setT = (nt) => setR({ ...r, template: nt });
   const isNew = !c.recurring.some((x) => x.id === r.id);
   const foreign = t.currency !== c.settings.baseCurrency;
+  // auto = no list stored; none = an empty list; pick = the ticked sets.
+  const payMode = t.paymentProfileId === 'none' || (t.paymentProfileIds && !t.paymentProfileIds.length && !t.payPick) ? 'none' : t.paymentProfileIds || (t.paymentProfileId && t.paymentProfileId !== 'none') ? 'pick' : 'auto';
+  const setPayMode = (m) => {
+    const { paymentProfileIds, paymentProfileId, payPick, ...rest } = t;
+    setT(m === 'auto' ? rest : m === 'none' ? { ...rest, paymentProfileIds: [] } : { ...rest, paymentProfileIds: profileIds(t), payPick: true });
+  };
   const live = useLiveRate({ from: t.currency, to: c.settings.baseCurrency, date: today(), skipFirst: !isNew },
     (rate) => setR((rr) => ({ ...rr, template: { ...rr.template, rate } })));
   const contact = c.contacts.find((x) => x.id === t.contactId);
 
   const save = () => act(async () => {
-    const next = { ...r, every: Math.max(1, Math.round(+r.every) || 1), anchorDay: +r.nextDate.slice(8, 10), endDate: r.endDate || null };
+    const { payPick, ...tpl } = r.template; // payPick only tells the form that "Choose accounts" is open
+    const next = { ...r, template: tpl, every: Math.max(1, Math.round(+r.every) || 1), anchorDay: +r.nextDate.slice(8, 10), endDate: r.endDate || null };
     next.autoEmail = next.autoEmail && next.createAs === 'approved' && t.kind === 'sale';
     validateInvoice({ ...c, settings: { ...c.settings, lockDate: null } }, { ...t, date: next.nextDate, status: 'approved' });
     if (next.autoEmail && !contact?.email) throw new Error('This contact has no email address. Add one in Contacts.');
@@ -467,9 +478,13 @@ export function RepeatingEditor({ id }) {
         <option value="live">Rate on the day it is created</option><option value="fixed">Always the rate below</option></select><//>`}
       <${RateField} doc=${t} set=${setT} note=${(t.rateMode || 'live') === 'live' ? 'Used only if no day rate can be fetched' : live.note} onTyped=${live.typed} />
       <${Field} label="Amounts are"><${TaxModeSelect} value=${t.taxMode} onChange=${(v) => setT({ ...t, taxMode: v })} /><//>
-      ${t.kind === 'sale' && html`<${Field} label="Payment details"><select value=${t.paymentProfileId || ''} onChange=${(e) => setT({ ...t, paymentProfileId: e.target.value || null })}>
-        <option value="">Match the currency</option><option value="none">None</option>
-        ${(c.settings.paymentProfiles || []).map((p) => html`<option value=${p.id}>${p.name}</option>`)}</select><//>`}
+      ${t.kind === 'sale' && html`<${Field} label="Payment details"><select value=${payMode} onChange=${(e) => setPayMode(e.target.value)}>
+        <option value="auto">Match the currency</option><option value="none">None</option><option value="pick">Choose accounts</option></select><//>`}
+      ${t.kind === 'sale' && payMode === 'pick' && html`<div class="field wide"><span class="label">Accounts the client can pay into</span>
+        <div class="checks">${(c.settings.paymentProfiles || []).map((p) => html`<label class="check" key=${p.id}>
+          <input type="checkbox" checked=${profileIds(t).includes(p.id)} onChange=${(e) => setT({ ...withoutLegacyPay(t), paymentProfileIds: (c.settings.paymentProfiles || []).map((x) => x.id).filter((x) => (x === p.id ? e.target.checked : profileIds(t).includes(x))) })} />
+          <span>${p.name}${p.currency ? ` (${p.currency})` : ''}</span></label>`)}</div>
+        ${!(c.settings.paymentProfiles || []).length && html`<span class="hint">None saved yet. Add them in Settings, under Payment details.</span>`}</div>`}
     </div>
     <div class="card"><${LinesEditor} doc=${t} set=${setT} currency=${t.currency} />
       <p class="muted">Write [Month] or [Year] in a description or reference and it becomes the invoice month and year, e.g. "Retainer [Month] [Year]".</p></div>

@@ -7,7 +7,8 @@ A small accounting app that runs in the browser. No server, no build step. Your 
 - Many companies, each with its own home currency, financial year and tax rates
 - Invoices, bills and credit notes, with part payments and print-to-PDF
 - Repeating invoices for retainers, with optional email through your Gmail
-- Company logo and a payment details box on invoices, with saved payment details per currency
+- Company logo and a payment details box on invoices, with saved payment details per currency; tick several bank accounts on one invoice to give the client a choice
+- Contacts carry a company name and a recipient name, printed on invoices and used in email greetings
 - Upload a bill (PDF or photo) and have it read into a draft bill, by Claude or on the device
 - A help panel that answers questions about using the app and, if you allow it, reads your books to point out likely mistakes
 - Suggested contact and account when reconciling; contacts created from bills and bank lines when the name is clear, flagged when not
@@ -40,7 +41,11 @@ npm test
 node tests/e2e/smoke.mjs
 ```
 
-The first runs the accounting, sync and email logic in Node. The second drives the real app in a headless browser (needs Playwright).
+```bash
+node tests/e2e/uat.mjs
+```
+
+The first runs the accounting, sync, email, bill-reading and helper logic in Node, including one regression test per bug found so far. The second drives one long everyday flow in a headless browser. The third is the acceptance run: 44 named steps across every feature area, with stand-ins for Google Drive, Gmail and the rate service, reporting each step as PASS or FAIL. Both browser runs need Playwright.
 
 ## Things to know
 

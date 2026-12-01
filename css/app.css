@@ -311,8 +311,8 @@ label.button.disabled { opacity: 0.7; cursor: progress; font-weight: 400; }
 .legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); font-size: 12px; }
 .legend span, .tip-row { display: inline-flex; align-items: center; gap: 6px; }
 .legend i, .tip-row i { width: 10px; height: 10px; flex: none; display: inline-block; }
-.plot { position: relative; }
-.plot svg { display: block; }
+.plot { position: relative; min-width: 0; }
+.plot svg { display: block; max-width: 100%; } /* never wider than its cell, even for the instant before it redraws */
 .plot .tick { font-family: var(--font-body); font-size: 11px; fill: var(--color-neutral-700); font-variant-numeric: tabular-nums; }
 .plot .grid-line { stroke: var(--hairline); stroke-width: 1; }
 .plot .zero { stroke: var(--color-text); stroke-width: 2; }

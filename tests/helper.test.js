@@ -111,7 +111,7 @@ test('tools: figures match the books and nothing is changed', () => {
   assert.equal(tx.closing, '50.00');
   assert.equal(runTool('list_bank_lines', {}, x).rows[0].reconciled, false);
   assert.equal(runTool('list_accounts', {}, x).rows.find((r) => r.code === '4000').balance, '1000.00');
-  assert.deepEqual(runTool('list_contacts', {}, x).rows.find((r) => r.name === 'Acme Ltd'), { name: 'Acme Ltd', has_email: true, owes_you: '600.00', you_owe: undefined });
+  assert.deepEqual(runTool('list_contacts', {}, x).rows.find((r) => r.name === 'Acme Ltd'), { name: 'Acme Ltd', company: undefined, recipient: undefined, has_email: true, owes_you: '600.00', you_owe: undefined });
   assert.ok(runTool('run_checks', {}, x).findings.length > 0);
 
   assert.equal(JSON.stringify(c), before); // read-only

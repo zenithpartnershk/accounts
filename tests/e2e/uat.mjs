@@ -284,6 +284,50 @@ try {
     await errorToast('Exchange rate must be above zero');
   });
 
+  await step('Two bank accounts offered on one invoice; company and recipient printed', async () => {
+    await go('settings');
+    for (const [name, text] of [['HSBC HKD', 'HSBC 111-222'], ['FPS', 'FPS id 9988']]) {
+      await page.getByRole('button', { name: 'Add payment details' }).click();
+      const p = page.locator('.profile').last();
+      await p.locator('input').first().fill(name);
+      await p.locator('textarea').fill(text);
+    }
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await toast('Settings saved');
+    await go('contacts');
+    await page.locator('tr', { hasText: 'Client Two' }).click();
+    await field('Company name', dialog()).fill('Client Two Holdings Ltd');
+    await field('Recipient name', dialog()).fill('Mei Wong');
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await page.locator('tr', { hasText: 'Client Two Holdings Ltd' }).getByText('Mei Wong').waitFor();
+    await newDoc('sales/new', { contact: 'Client Two', date: TODAY, lines: [{ desc: 'Advice', price: '50', account: '4000 Sales' }], taxMode: 'none' });
+    const boxes = page.locator('.card', { hasText: 'Payment details' }).locator('input[type=checkbox]');
+    assert.deepEqual([await boxes.nth(0).isChecked(), await boxes.nth(1).isChecked()], [true, true]); // both are for any currency
+    assert.equal(await field('Shown on this invoice').inputValue(), 'HSBC HKD\nHSBC 111-222\n\nFPS\nFPS id 9988');
+    await boxes.nth(1).uncheck();
+    assert.equal(await field('Shown on this invoice').inputValue(), 'HSBC 111-222');
+    await boxes.nth(1).check();
+    await approve();
+    await page.getByRole('button', { name: 'Print / PDF' }).click();
+    const sheet = await page.locator('.sheet').innerText();
+    assert.match(sheet, /Client Two Holdings Ltd\s+Attn: Mei Wong/);
+    assert.match(sheet, /PAYMENT DETAILS\s+HSBC HKD\s+HSBC 111-222\s+FPS\s+FPS id 9988/i);
+    await go('sales');
+    await page.locator('tr', { hasText: 'Client Two' }).first().click();   // reopen: ticks and text are kept
+    assert.deepEqual([await boxes.nth(0).isChecked(), await boxes.nth(1).isChecked()], [true, true]);
+    await page.getByRole('button', { name: 'Void' }).click();              // keep later figures unchanged
+    await page.locator('.page-head .badge', { hasText: 'Void' }).waitFor();
+  });
+
+  await step('Going from New invoice straight to New bill gives a bill', async () => {
+    await go('sales/new');
+    await fillLine(0, { desc: 'left over', price: '9' });
+    await go('bills/new');
+    assert.equal(await line(0).locator('input').nth(0).inputValue(), '');
+    await page.locator('label.field .label', { hasText: /^From/ }).waitFor();
+    assert.equal(await page.locator('.card', { hasText: 'Payment details' }).count(), 0);
+  });
+
   // ============ bills and foreign currency ============
   await step('USD bill paid from the USD account at a different rate books an exchange gain', async () => {
     await newDoc('bills/new', { contact: 'US Vendor', date: daysAgo(20), currency: 'USD', lines: [{ desc: 'Licence', qty: '1', price: '100', account: '6350 Software and Subscriptions' }], taxMode: 'none' });

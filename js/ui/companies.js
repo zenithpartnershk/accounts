@@ -147,7 +147,7 @@ export function Settings() {
     </div>
 
     <div class="card"><h3>Invoice email</h3>
-      <p class="muted">Words in [brackets] are filled in: [Contact] [Type] [Number] [Total] [Amount Due] [Currency] [Date] [Due Date] [Reference] [Company]. The invoice itself goes below your message.</p>
+      <p class="muted">Words in [brackets] are filled in: [Contact] (the recipient's name, or the contact name) [Contact Company] [Type] [Number] [Total] [Amount Due] [Currency] [Date] [Due Date] [Reference] [Company]. The invoice itself goes below your message.</p>
       <div class="form-grid">
         <${Field} label="Subject" class="wide"><input value=${f.email.subject} onInput=${(e) => setF({ ...f, email: { ...f.email, subject: e.target.value } })} /><//>
         <${Field} label="Message" class="wide"><textarea rows="6" value=${f.email.body} onInput=${(e) => setF({ ...f, email: { ...f.email, body: e.target.value } })} /><//>

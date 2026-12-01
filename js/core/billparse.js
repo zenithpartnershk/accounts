@@ -11,7 +11,7 @@ import { parseAmount, decimals } from './money.js';
 import { parseDate } from './csv.js';
 import { docTotals } from './tax.js';
 import { addDays } from './reports.js';
-import { hasName } from './names.js';
+import { hasName, namesContact } from './names.js';
 
 // An amount as printed: 1,234.56 or 1.234,56 or 1234.56, with an optional currency mark. A space is not taken as a thousands separator.
 const MONEY = /(?:[A-Z]{3}\s?|HK\$|US\$|S\$|A\$|NT\$|RM|[$€£¥])?\s?-?\(?(?:\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d{1,3}(?:\.\d{3})+,\d{1,2}|\d+[.,]\d{1,2}|\d+)\)?/g;
@@ -133,7 +133,7 @@ export function parseBillText(text, ctx) {
 
   // supplier: a contact we already know, else the first line that is not a heading
   const lower = all.toLowerCase();
-  const known = [...ctx.contacts].sort((a, b) => b.name.length - a.name.length).find((c) => hasName(lower, c.name));
+  const known = [...ctx.contacts].sort((a, b) => b.name.length - a.name.length).find((c) => namesContact(lower, c));
   let supplierName = known?.name || '';
   if (!supplierName) {
     supplierName = lines.find((l) => /[A-Za-z]{3}/.test(l) && !GENERIC.test(l) && !findDate(l) && l.length <= 60) || '';

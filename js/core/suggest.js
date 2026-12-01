@@ -2,7 +2,7 @@
 // it belongs to. Every guess carries a reason, and anything shaky is marked
 // unsure so the screen can flag it instead of acting on it.
 import { suggestAccount } from './billparse.js';
-import { hasName } from './names.js';
+import { namesContact } from './names.js';
 
 const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
@@ -47,18 +47,20 @@ export function similarContact(company, name) {
   if (!want.length) return null;
   let best = null;
   for (const c of company.contacts) {
-    const have = tokens(c.name);
-    if (!have.length) continue;
-    const shared = want.filter((w) => have.includes(w)).length;
-    const score = shared / Math.max(want.length, have.length);
-    if (shared && score >= 0.5 && (!best || score > best.score)) best = { contact: c, score };
+    for (const label of [c.name, c.company]) {
+      const have = tokens(label);
+      if (!have.length) continue;
+      const shared = want.filter((w) => have.includes(w)).length;
+      const score = shared / Math.max(want.length, have.length);
+      if (shared && score >= 0.5 && (!best || score > best.score)) best = { contact: c, score, label };
+    }
   }
   return best?.contact || null;
 }
 
 const exactContact = (company, name) => {
   const n = clean(name).toLowerCase();
-  return n ? company.contacts.find((c) => c.name.trim().toLowerCase() === n) || null : null;
+  return n ? company.contacts.find((c) => c.name.trim().toLowerCase() === n || (c.company || '').trim().toLowerCase() === n) || null : null;
 };
 
 // Who a bank statement line is with.
@@ -67,7 +69,7 @@ export function contactForLine(company, line) {
   const text = `${line.description || ''} ${line.reference || ''}`;
   const lower = text.toLowerCase();
   const byName = [...company.contacts].sort((a, b) => b.name.length - a.name.length)
-    .find((c) => hasName(lower, c.name));
+    .find((c) => namesContact(lower, c));
   if (byName) return { contactId: byName.id, why: 'their name is in the bank line' };
 
   const guess = nameFromBankText(text);
@@ -126,7 +128,8 @@ export function resolveSupplier(company, ex) {
   if (exact) return { contactId: exact.id };
   const similar = similarContact(company, name);
   if (similar) {
-    const a = tokens(similar.name).join(' '), b = tokens(name).join(' ');
+    const b = tokens(name).join(' ');
+    const a = [similar.name, similar.company].map((x) => tokens(x).join(' ')).find((x) => x === b) || tokens(similar.name).join(' ');
     if (a === b) return { contactId: similar.id }; // differs only by Ltd / Limited, case or punctuation
     return { flag: `The bill says "${name}", which is close to your contact "${similar.name}" but not the same. Use that contact, or add this one as new.`, name, similarId: similar.id };
   }

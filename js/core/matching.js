@@ -2,7 +2,7 @@ import { docSign } from './posting.js';
 import { docTotals } from './tax.js';
 import { bankCurrency } from './accounts.js';
 import { daysBetween } from './reports.js';
-import { hasName } from './names.js';
+import { hasName, namesContact } from './names.js';
 
 const WINDOW_DAYS = 10;
 
@@ -56,11 +56,12 @@ export function suggest(company, analysis, line) {
     const inv = d.inv;
     if (inv.status !== 'approved' || d.outstanding <= 0 || inv.date > line.date && daysBetween(line.date, inv.date) > WINDOW_DAYS) continue;
     if (Math.sign(docSign(inv)) !== Math.sign(line.amount)) continue;
-    const contact = company.contacts.find((c) => c.id === inv.contactId)?.name || '';
+    const who = company.contacts.find((c) => c.id === inv.contactId);
+    const contact = who?.name || '';
     const sameCur = inv.currency === cur;
     const exact = sameCur && d.outstanding === Math.abs(line.amount);
     let score = exact ? 60 : sameCur && d.outstanding > Math.abs(line.amount) ? 10 : 0;
-    if (hasName(text, contact)) score += 25;
+    if (who && namesContact(text, who)) score += 25;
     if (hasName(text, inv.number)) score += 30;
     out.push({ kind: 'invoice', id: inv.id, inv, contact, outstanding: d.outstanding, exact, score });
   }
