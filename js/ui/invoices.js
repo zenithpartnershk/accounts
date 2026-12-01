@@ -272,7 +272,7 @@ export function InvoiceEditor({ kind, id }) {
             : html`<span class="hint">None saved yet. Add them in Settings, under Payment details.</span>`}
           ${profiles.length > 0 && html`<span class="hint">Tick one or several. Ticking rewrites the text below.</span>`}</div>
         <${Field} label="Shown on this invoice" class="wide" hint="Edits here change this invoice only">
-          <textarea rows="4" value=${doc.paymentDetails || ''} disabled=${readOnly} onInput=${(e) => setDoc({ ...doc, paymentDetails: e.target.value })} /><//>
+          <textarea rows=${Math.min(14, Math.max(4, (doc.paymentDetails || '').split('\n').length + 1))} value=${doc.paymentDetails || ''} disabled=${readOnly} onInput=${(e) => setDoc({ ...doc, paymentDetails: e.target.value })} /><//>
       </div>
     </div>`}
 
