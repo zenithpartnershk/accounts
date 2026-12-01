@@ -227,8 +227,9 @@ export function InvoiceEditor({ kind, id }) {
     ${doc.readInfo && doc.status === 'draft' && html`<div class="banner read">
       <div><strong>Read from ${doc.readInfo.fileName || 'a file'} ${doc.readInfo.reader === 'claude' ? 'by Claude' : 'on this device'}. Check every field against the bill before approving.</strong>
         ${doc.readInfo.warnings.length > 0 && html`<ul>${doc.readInfo.warnings.map((x, i) => html`<li key=${i}>${x}</li>`)}</ul>`}
-        ${doc.readInfo.newContactName && !doc.contactId && html`<p>Supplier on the bill: <strong>${doc.readInfo.newContactName}</strong>, not in your contacts.
-          <button onClick=${addReadContact}>Add as a contact</button></p>`}</div>
+        ${doc.readInfo.newContactName && !doc.contactId && html`<p>Supplier on the bill: <strong>${doc.readInfo.newContactName}</strong>. No contact was created because the match was not certain.
+          ${doc.readInfo.similarContactId && c.contacts.some((x) => x.id === doc.readInfo.similarContactId) && html`<button onClick=${() => setDoc((dd) => ({ ...dd, contactId: doc.readInfo.similarContactId }))}>Use ${contactName(doc.readInfo.similarContactId)}</button>`}
+          <button onClick=${addReadContact}>Add as a new contact</button></p>`}</div>
     </div>`}
     ${doc.attachments?.length > 0 && html`<p class="attached">Original file: ${doc.attachments.map((a) => html`<button key=${a.fileId} onClick=${() => act(() => openAttachment(a))}>${a.name}</button>`)}</p>`}
     <div class="card form-grid">

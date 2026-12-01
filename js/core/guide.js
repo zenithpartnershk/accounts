@@ -31,6 +31,7 @@ Invoices (money customers owe)
 Bills (money owed to suppliers)
 - Bills > New bill works like an invoice, with expense accounts on the lines.
 - Bills > Upload bill reads a PDF or photo into a draft bill. A banner on the draft lists what to check. Nothing is approved automatically. With an Anthropic API key saved in Settings the file is read by Claude (reads every line and picks accounts); without one it is read on the device (reads supplier, number, dates and the total only, and is weak on photos).
+- If the supplier is new and was read clearly, a contact is created automatically (with email and address when Claude read them) and the banner says so. If the name is unclear or close to an existing contact, nothing is created and the banner offers the choices.
 - If Google Drive is connected, the original file is saved in Drive and linked on the bill.
 
 Repeating invoices (retainers)
@@ -45,6 +46,7 @@ Bank
 - Import statement: download a CSV from the bank, press Import statement on the account, choose the file, check which column is the date, description and amount, then Import. Lines already imported are skipped, so overlapping statements are safe.
 - Reconcile tab: each statement line is on the left. On the right: Match (tick the invoice or bill it pays, or match an entry already in the books), Create (code it straight to an account as money spent or received), or Transfer (money moved to or from another bank account).
 - Several invoices can be ticked for one bank line if they add up to the line amount.
+- On the Create tab the app suggests who the line is with and which account it belongs to, with the reason shown under each box. If the bank line holds a clear new name, a contact is created when you save (the name can be edited, or "Do not create" pressed). If the app is unsure, it says so and creates nothing until you choose.
 - Statement lines tab lists every imported line; a reconciled line can be unreconciled there. Account transactions tab lists everything in the account with a running balance.
 - Spend money and Receive money record a bank payment or receipt that has no invoice or bill.
 

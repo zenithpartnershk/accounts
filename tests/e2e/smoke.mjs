@@ -120,7 +120,10 @@ try {
   await page.getByText('Reconcile (1)').waitFor();
 
   const rent = page.locator('.recon', { hasText: 'Office rent' });
-  await rent.locator('label.field', { hasText: 'Account' }).locator('select').selectOption({ label: '6250 Rent' });
+  // the account is suggested from the words in the line; no contact is invented for "Office rent"
+  assert.equal(await rent.locator('label.field', { hasText: 'Account' }).locator('select').evaluate((el) => el.selectedOptions[0].textContent), '6250 Rent');
+  await rent.getByText('Suggested: words in the bank line').waitFor();
+  await rent.getByText('No name found in this bank line').waitFor();
   await rent.getByRole('button', { name: 'Save and reconcile' }).click();
   await page.getByText('Reconcile (0)').waitFor();
 
@@ -208,7 +211,7 @@ try {
   assert.match(await page.locator('.lines-table tbody tr select').first().evaluate((el) => el.selectedOptions[0].textContent), /6350 Software/);
   await page.getByText('original file was not kept').waitFor();
   await shot('bill-read');
-  await page.getByRole('button', { name: 'Add as a contact' }).click();
+  await page.getByRole('button', { name: 'Add as a new contact' }).click();
   await page.getByText('Contact added').waitFor();
   assert.equal(await field('From').evaluate((el) => el.selectedOptions[0].textContent), 'ACME CLOUD LIMITED');
   await page.getByRole('button', { name: 'Approve' }).click();
@@ -353,7 +356,34 @@ try {
   await shot('dashboard-phone');
   await page.setViewportSize({ width: 1280, height: 900 });
 
+  // reconcile: a clear new name makes a contact on save; an unclear one is flagged and makes nothing
+  await page.goto(url + '#/bank');
+  await page.locator('.tile', { hasText: 'HKD Current' }).click();
+  await page.getByRole('button', { name: 'Import statement' }).click();
+  await page.locator('input[type=file]').setInputFiles({ name: 's2.csv', mimeType: 'text/csv',
+    buffer: Buffer.from(`Date,Description,Amount\n${dmy},FPS TRANSFER BRIGHT SIGNS LTD 20261201 REF77,-300.00\n${dmy},POS 4421 STARBUCKS,-45.00\n`) });
+  await page.getByText('2 new lines').waitFor();
+  await page.getByRole('dialog').getByRole('button', { name: 'Import', exact: true }).click();
+  await page.getByText('Reconcile (2)').waitFor();
+  const signs = page.locator('.recon', { hasText: 'BRIGHT SIGNS' });
+  assert.equal(await signs.getByLabel('New contact name').inputValue(), 'Bright Signs Ltd');
+  await signs.getByText('No account could be suggested').waitFor();
+  await signs.locator('label.field', { hasText: 'Account' }).locator('select').selectOption({ label: '6000 Advertising' });
+  await shot('reconcile-suggest');
+  await signs.getByRole('button', { name: 'Save and reconcile' }).click();
+  await page.getByText('Contact "Bright Signs Ltd" created').waitFor();
+  const coffee = page.locator('.recon', { hasText: 'STARBUCKS' });
+  await coffee.getByText('Not sure who this is').waitFor();
+  assert.equal(await coffee.getByLabel('New contact name').count(), 0);
+  await coffee.locator('label.field', { hasText: 'Account' }).locator('select').selectOption({ label: '6500 General Expenses' });
+  await coffee.getByRole('button', { name: 'Save and reconcile' }).click();
+  await page.getByText('Reconcile (0)').waitFor();
+  await page.goto(url + '#/contacts');
+  await page.locator('tr', { hasText: 'Bright Signs Ltd' }).waitFor();
+  assert.equal(await page.locator('tr', { hasText: /starbucks/i }).count(), 0);
+
   // data survives a reload
+  await page.goto(url + '#/dashboard');
   await page.reload();
   await page.getByRole('heading', { name: 'Test Co' }).waitFor();
   await page.locator('.tile', { hasText: 'Owed to you' }).getByText('5,000.00').waitFor();

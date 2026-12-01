@@ -337,3 +337,12 @@ label.button.disabled { opacity: 0.7; cursor: progress; font-weight: 400; }
 @media (max-width: 1000px) { .charts { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 520px) { .hbar { grid-template-columns: minmax(0, 7rem) minmax(0, 1fr) auto; gap: var(--space-2); } }
 @media print { .chart-toggle { display: none; } }
+
+/* reconcile: suggested contact and flags */
+.who-new { display: flex; flex-direction: column; gap: var(--space-2); }
+.pair-wide { display: flex; gap: var(--space-2); }
+.pair-wide input { flex: 1; }
+.flag { margin: 0; font-size: 13px; color: var(--danger); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.flag.quiet { color: var(--muted); }
+.flag strong { color: var(--color-text); }
+.flag button { padding: 3px 10px; font-weight: 400; color: var(--color-text); }

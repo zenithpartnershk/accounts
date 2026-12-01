@@ -6,6 +6,7 @@ import { bankCurrency } from '../core/accounts.js';
 import { balances, accountTransactions } from '../core/reports.js';
 import { parseCsv, guessMapping, rowsToLines, dedupe } from '../core/csv.js';
 import { suggest, matchedKeys } from '../core/matching.js';
+import { contactForLine, accountForLine } from '../core/suggest.js';
 import { validateBankTxn, validateTransfer, validatePayment, checkLock } from '../core/validate.js';
 import { LinesEditor, PaymentModal } from './invoices.js';
 import { AccountModal } from './lists.js';
@@ -120,10 +121,23 @@ function ReconcileCard({ line, cur }) {
   const c = s.company, S = base();
   const abs = Math.abs(line.amount), incoming = line.amount > 0;
   const ideas = suggest(c, s.analysis, line).slice(0, 8);
-  const [mode, setMode] = useState(ideas.length ? 'match' : 'create');
+  // Open on Match only when something really fits (same amount, or the name or number is in the line).
+  const [mode, setMode] = useState(ideas.some((x) => x.exact || x.score >= 25) ? 'match' : 'create');
   const [picked, setPicked] = useState([]);
   const [payFor, setPayFor] = useState(null);
-  const [f, setF] = useState({ contactId: null, accountId: null, taxRateId: null, description: line.description, rate: lastBankRate(c, cur), otherId: '', otherAmount: 0 });
+  // Start from the best guesses: who the line is with, and which account it belongs to.
+  const [f, setF] = useState(() => {
+    const who = contactForLine(c, line);
+    const acct = accountForLine(c, line, who.contactId || null);
+    return { contactId: who.contactId || null, whoWhy: who.why || '', newName: who.newName || '', makeNew: !!(who.newName && who.sure), similarId: who.similarId || null,
+      accountId: acct.accountId, acctWhy: acct.why, acctTouched: false,
+      taxRateId: null, description: line.description, rate: lastBankRate(c, cur), otherId: '', otherAmount: 0 };
+  });
+  // Picking a contact by hand refreshes the account guess, unless the account was chosen by hand too.
+  const pickContact = (v) => {
+    const acct = !f.acctTouched && v ? accountForLine(c, line, v) : null;
+    setF({ ...f, contactId: v, whoWhy: '', makeNew: false, ...(acct?.accountId ? { accountId: acct.accountId, acctWhy: acct.why } : {}) });
+  };
   const link = (co, type, id) => { co.bankLines.find((x) => x.id === line.id).matches = [{ type, id }]; };
   const rateNote = useLiveRate({ from: cur, to: S, date: line.date }, (rate) => setF((ff) => ({ ...ff, rate })));
 
@@ -153,13 +167,16 @@ function ReconcileCard({ line, cur }) {
   });
 
   const create = () => act(async () => {
+    const newName = !f.contactId && f.makeNew ? f.newName.trim() : '';
+    const already = newName && c.contacts.find((x) => x.name.trim().toLowerCase() === newName.toLowerCase());
+    const newContact = newName && !already ? { id: uid(), name: newName, email: '', address: '' } : null;
     const t = {
-      id: uid(), kind: incoming ? 'receive' : 'spend', bankAccountId: line.bankAccountId, date: line.date, contactId: f.contactId,
+      id: uid(), kind: incoming ? 'receive' : 'spend', bankAccountId: line.bankAccountId, date: line.date, contactId: f.contactId || already?.id || newContact?.id || null,
       description: f.description, reference: line.reference || '', rate: cur === S ? '1' : f.rate, taxMode: f.taxRateId ? 'inclusive' : 'none',
       lines: [{ description: f.description, qty: '1', unitPrice: abs, accountId: f.accountId, taxRateId: f.taxRateId }],
     };
-    await update((co) => { validateBankTxn(co, t); co.bankTxns.push(t); link(co, 'txn', t.id); });
-    toast('Reconciled');
+    await update((co) => { validateBankTxn(co, t); if (newContact) co.contacts.push(newContact); co.bankTxns.push(t); link(co, 'txn', t.id); });
+    toast(newContact ? `Reconciled. Contact "${newContact.name}" created.` : 'Reconciled');
   });
 
   const others = bankAccounts().filter((b) => b.id !== line.bankAccountId);
@@ -195,8 +212,19 @@ function ReconcileCard({ line, cur }) {
           <button class="primary" onClick=${payPicked}>${incoming ? 'Record payment received' : 'Record payment made'}</button></div>`}
       </div>` : html`<p class="muted">No open ${incoming ? 'invoices' : 'bills'} or entries fit this line. Use Create or Transfer.</p>`)}
       ${mode === 'create' && html`<div class="form-grid tight">
-        <${Field} label="Who"><${ContactSelect} value=${f.contactId} onChange=${(v) => setF({ ...f, contactId: v })} /><//>
-        <${Field} label="Account"><${AccountSelect} value=${f.accountId} filter=${(a) => a.type !== 'bank'} onChange=${(v) => setF({ ...f, accountId: v })} /><//>
+        <${Field} label="Who" hint=${f.contactId && f.whoWhy ? `Picked because ${f.whoWhy}` : ''}><${ContactSelect} value=${f.contactId} onChange=${pickContact} /><//>
+        <${Field} label="Account" hint=${f.accountId && f.acctWhy ? `Suggested: ${f.acctWhy}` : ''}>
+          <${AccountSelect} value=${f.accountId} filter=${(a) => a.type !== 'bank'} onChange=${(v) => setF({ ...f, accountId: v, acctTouched: true, acctWhy: '' })} /><//>
+        ${!f.contactId && html`<div class="wide who-new">
+          ${f.newName && f.makeNew && html`<label class="field"><span class="label">New contact, created when you save</span>
+            <span class="pair-wide"><input value=${f.newName} aria-label="New contact name" onInput=${(e) => setF({ ...f, newName: e.target.value })} />
+              <button onClick=${() => setF({ ...f, makeNew: false })}>Do not create</button></span></label>`}
+          ${f.newName && !f.makeNew && html`<p class="flag">Not sure who this is. Best guess from the bank line: <strong>${f.newName}</strong>.
+            ${f.similarId && c.contacts.some((x) => x.id === f.similarId) && html`<button onClick=${() => pickContact(f.similarId)}>Use ${contactName(f.similarId)}</button>`}
+            <button onClick=${() => setF({ ...f, makeNew: true })}>Create this contact</button></p>`}
+          ${!f.newName && html`<p class="flag quiet">No name found in this bank line. Pick a contact, or leave it blank.</p>`}
+        </div>`}
+        ${!f.accountId && html`<p class="flag wide">No account could be suggested for this line. Pick one.</p>`}
         ${c.settings.taxRates.length > 0 && html`<${Field} label="Tax (included)"><${TaxSelect} value=${f.taxRateId} onChange=${(v) => setF({ ...f, taxRateId: v })} /><//>`}
         ${cur !== S && html`<${Field} label=${`Rate: 1 ${cur} = ? ${S}`} hint=${rateNote}><input class="num" value=${f.rate} onInput=${(e) => setF({ ...f, rate: e.target.value })} /><//>`}
         <${Field} label="Description" class="wide"><input value=${f.description} onInput=${(e) => setF({ ...f, description: e.target.value })} /><//>

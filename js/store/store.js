@@ -10,6 +10,7 @@ import { invoiceEmail, buildRawEmail, emailQueue } from '../core/email.js';
 import { getRate } from './rates.js';
 import { readBill } from './billreader.js';
 import { toDraftBill } from '../core/billparse.js';
+import { resolveSupplier } from '../core/suggest.js';
 import { GOOGLE_CLIENT_ID } from '../config.js';
 
 export const state = {
@@ -245,7 +246,7 @@ async function sendQueuedMail() {
 export async function importBill(file, onStage) {
   const company = state.company;
   const { extraction, reader, note } = await readBill(file, company, onStage);
-  const { bill } = toDraftBill(company, extraction, { uid, today: today(), fileName: file.name, reader });
+  const { bill, createContact } = toDraftBill(company, extraction, { uid, today: today(), fileName: file.name, reader, who: resolveSupplier(company, extraction) });
   const warn = bill.readInfo.warnings;
   if (note) warn.unshift(note);
 
@@ -267,7 +268,10 @@ export async function importBill(file, onStage) {
   } else {
     warn.push('The original file was not kept, because Google Drive is not connected. Keep your own copy.');
   }
-  await update((c) => { c.invoices.push(bill); });
+  await update((c) => {
+    if (createContact) c.contacts.push(createContact); // only when the reader was sure and nothing similar exists
+    c.invoices.push(bill);
+  });
   return bill.id;
 }
 

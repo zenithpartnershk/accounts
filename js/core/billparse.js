@@ -1,7 +1,7 @@
 // Turning a supplier bill into a draft bill.
 //
 // Both readers (Claude and the on-device one) produce the same "extraction":
-//   { supplierName, billNumber, date, dueDate, currency, taxMode,
+//   { supplierName, supplierEmail, supplierAddress, supplierTaxNumber, billNumber, date, dueDate, currency, taxMode,
 //     lines: [{ description, quantity, unitPrice, accountCode, taxRateName }],
 //     total, tax, unsure: [field names], notes }
 // Money in an extraction is a plain decimal string in major units ("1234.50").
@@ -129,18 +129,12 @@ export function parseBillText(text, ctx) {
   }
 
   const taxMode = tax ? 'inclusive' : 'none';
+  const email = /[\w.+-]+@[\w-]+(\.[\w-]+)+/.exec(all)?.[0] || '';
   return {
-    supplierName, billNumber, date: issued?.iso || '', dueDate: due?.iso || '', currency, taxMode,
+    supplierName, supplierEmail: email, supplierAddress: '', supplierTaxNumber: '', billNumber, date: issued?.iso || '', dueDate: due?.iso || '', currency, taxMode,
     lines: total ? [{ description: billNumber ? `Bill ${billNumber}` : supplierName || 'Bill', quantity: '1', unitPrice: total, accountCode: '', taxRateName: '' }] : [],
     total: total || '', tax: tax || '', unsure, notes: '',
   };
-}
-
-function matchContact(company, name) {
-  const n = clean(name).toLowerCase();
-  if (!n) return null;
-  return company.contacts.find((c) => c.name.trim().toLowerCase() === n)
-    || company.contacts.find((c) => { const k = c.name.trim().toLowerCase(); return k.length > 3 && (n.includes(k) || k.includes(n)); }) || null;
 }
 
 // Best account guess: what this supplier was coded to last time, then keywords.
@@ -177,9 +171,12 @@ function matchTaxRate(company, name, lineNet, lineTax) {
 
 const FIELD_NAMES = { supplier: 'supplier', billNumber: 'bill number', date: 'date', dueDate: 'due date', currency: 'currency', total: 'total', tax: 'tax', lines: 'lines', account: 'account' };
 
-// extraction -> { bill, warnings: [text], newContactName }
+// extraction -> { bill, warnings: [text], createContact }
 // bill is a draft; rate is left for the caller to fill for foreign currency.
-export function toDraftBill(company, ex, { uid, today, fileName, reader }) {
+// who: the result of resolveSupplier() (core/suggest.js). When it says a new
+// contact is safe to create, the contact is returned in `createContact` for the
+// caller to save together with the bill, and the bill already points at its id.
+export function toDraftBill(company, ex, { uid, today, fileName, reader, who = {} }) {
   const warnings = [];
   const s = company.settings;
   let currency = String(ex.currency || '').toUpperCase();
@@ -187,11 +184,13 @@ export function toDraftBill(company, ex, { uid, today, fileName, reader }) {
   if (!currency) { currency = s.baseCurrency; warnings.push('Currency could not be read; your home currency was used.'); }
   const money = (v) => (v === '' || v == null ? null : parseAmount(String(v), currency));
 
-  const contact = matchContact(company, ex.supplierName);
-  const newContactName = contact ? '' : clean(ex.supplierName).slice(0, 120);
+  let contact = who.contactId ? company.contacts.find((c) => c.id === who.contactId) || null : null;
+  let createContact = null;
+  if (!contact && who.create) { createContact = { id: uid(), ...who.create }; contact = createContact; }
+  const newContactName = contact ? '' : who.name || clean(ex.supplierName).slice(0, 120);
   const total = money(ex.total), tax = money(ex.tax) || 0;
   const text = `${ex.supplierName} ${(ex.lines || []).map((l) => l.description).join(' ')} ${ex.notes || ''}`;
-  const guess = suggestAccount(company, contact?.id, text);
+  const guess = suggestAccount(company, createContact ? null : contact?.id, text);
   const taxed = s.taxRates.length > 0 && ['exclusive', 'inclusive'].includes(ex.taxMode) && tax > 0;
   const taxMode = taxed ? ex.taxMode : 'none';
 
@@ -229,18 +228,20 @@ export function toDraftBill(company, ex, { uid, today, fileName, reader }) {
     warnings.push(`The lines add up to ${fmtPlain(sum, currency)} but the bill total reads ${fmtPlain(total, currency)}. One of them was misread.`);
   }
   if (total === null) warnings.push('The bill total could not be read, so the lines could not be checked against it.');
-  const dup = contact && company.invoices.find((i) => i.kind === 'bill' && i.status !== 'void' && i.contactId === contact.id
+  const dup = contact && !createContact && company.invoices.find((i) => i.kind === 'bill' && i.status !== 'void' && i.contactId === contact.id
     && ((bill.number && i.number && i.number.toLowerCase() === bill.number.toLowerCase())
       || (i.date === bill.date && docTotals(i, s.taxRates).total === sum && sum > 0)));
   if (dup) warnings.push(`This looks like a bill you already have (${dup.number || 'no number'}, ${dup.date}). Delete this draft if it is a duplicate.`);
   if (!lines.every((l) => l.accountId)) warnings.push('No account could be chosen for some lines. Pick one before approving.');
   else if (guess.why && lines.some((l) => l.accountId === guess.accountId)) warnings.push(`Account picked: ${guess.why}.`);
+  if (createContact) warnings.unshift(`New contact created from the bill: "${createContact.name}". Check the name is right; you can edit it in Contacts.`);
+  if (who.flag) warnings.unshift(who.flag);
   const shaky = [...new Set(ex.unsure || [])].map((f) => FIELD_NAMES[f] || f);
   if (shaky.length) warnings.unshift(`The reader was not sure about: ${shaky.join(', ')}.`);
   if (ex.notes) warnings.push(`Reader's note: ${clean(ex.notes).slice(0, 300)}`);
 
-  bill.readInfo = { reader, fileName: fileName || '', warnings, newContactName };
-  return { bill, warnings, newContactName };
+  bill.readInfo = { reader, fileName: fileName || '', warnings, newContactName, similarContactId: who.similarId || null };
+  return { bill, warnings, newContactName, createContact };
 }
 
 function fmtPlain(minor, currency) {
@@ -252,9 +253,12 @@ function fmtPlain(minor, currency) {
 export const EXTRACTION_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['supplierName', 'billNumber', 'date', 'dueDate', 'currency', 'taxMode', 'lines', 'total', 'tax', 'unsure', 'notes'],
+  required: ['supplierName', 'supplierEmail', 'supplierAddress', 'supplierTaxNumber', 'billNumber', 'date', 'dueDate', 'currency', 'taxMode', 'lines', 'total', 'tax', 'unsure', 'notes'],
   properties: {
     supplierName: { type: 'string', description: 'Who issued the bill. Use the exact name from the known suppliers list when it is the same business.' },
+    supplierEmail: { type: 'string', description: 'The supplier\'s own email address as printed, or "".' },
+    supplierAddress: { type: 'string', description: 'The supplier\'s own postal address as printed (not the customer\'s), lines separated by \\n, or "".' },
+    supplierTaxNumber: { type: 'string', description: 'The supplier\'s tax or business registration number as printed, or "".' },
     billNumber: { type: 'string', description: 'The supplier\'s invoice or bill number, or "" if none is shown.' },
     date: { type: 'string', description: 'Issue date as YYYY-MM-DD, or "" if not shown.' },
     dueDate: { type: 'string', description: 'Payment due date as YYYY-MM-DD, or "" if not shown.' },
