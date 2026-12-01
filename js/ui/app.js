@@ -34,6 +34,7 @@ function Dashboard() {
   const overdue = [...s.analysis.docs.values()].filter((d) => d.inv.kind === 'sale' && !d.inv.credit && (d.state === 'open' || d.state === 'part') && d.inv.dueDate < now)
     .sort((a, b) => (a.inv.dueDate < b.inv.dueDate ? -1 : 1));
   const income = pl.revenue.total + pl.other.total, costs = pl.direct.total + pl.expense.total;
+  const toReconcile = c.bankLines.filter((l) => !l.matches?.length).length;
   const sendHeld = () => confirm(`Email ${s.mailHeld.length} invoice(s) now?`) && act(async () => { for (const d of [...s.mailHeld]) await sendInvoiceEmail(d.inv.id); }, 'Sent');
 
   return html`<${Page} title=${c.name}>
@@ -48,6 +49,8 @@ function Dashboard() {
         <div class=${ap.total - ap.buckets[0] > 0 ? 'tile-todo' : 'muted'}>${fmt(ap.total - ap.buckets[0], B)} overdue</div></a>
       <a class="tile" href="#/reports/pnl"><div class="tile-name">Profit this financial year</div><div class="tile-figure">${fmt(pl.netProfit, B)} <small>${B}</small></div>
         <div class="muted">Income ${fmt(income, B)} · Costs ${fmt(costs, B)}</div></a>
+      <a class="tile" href="#/bank"><div class="tile-name">Bank lines to reconcile</div><div class="tile-figure">${toReconcile}</div>
+        <div class="muted">${toReconcile ? 'Match them to keep the books right' : 'All matched'}</div></a>
     </div>
     <div class="card"><div class="card-head"><h3>Bank accounts</h3><a href="#/bank">Open bank</a></div>
       ${bankAccounts().length ? html`<table class="grid click"><tbody>${bankAccounts().map((b) => {

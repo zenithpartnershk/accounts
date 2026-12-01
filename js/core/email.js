@@ -48,7 +48,7 @@ export function invoiceHtml(company, d) {
     ['Number', inv.number], ['Date', longDate(inv.date)], [inv.credit ? '' : 'Due', inv.credit ? '' : longDate(inv.dueDate)], ['Reference', inv.reference],
   ].filter(([k, v]) => k && v).map(([k, v]) => `<tr><td style="padding:2px 12px 2px 0;color:#666">${k}</td><td style="padding:2px 0">${esc(v)}</td></tr>`).join('');
 
-  return `<div style="font-family:Helvetica,Arial,sans-serif;font-size:14px;line-height:1.45;color:#222;max-width:760px">
+  return `<div style="font-family:Inter,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.45;color:#222;max-width:760px">
 <table style="width:100%;border-collapse:collapse"><tr>
 <td style="vertical-align:top"><div style="font-size:26px;font-weight:bold;letter-spacing:.02em">${esc(docTitle(inv)).toUpperCase()}</div><table style="border-collapse:collapse;margin-top:10px">${meta}</table></td>
 <td style="vertical-align:top;text-align:right"><div style="font-size:16px;font-weight:bold">${esc(company.name)}</div><div style="color:#444">${nl(s.address)}</div>${s.taxNumber ? `<div style="color:#444">Tax no. ${esc(s.taxNumber)}</div>` : ''}</td>
@@ -104,7 +104,7 @@ export function buildRawEmail({ to, cc, bcc, subject, html }) {
 export function invoiceEmail(company, d) {
   const contact = company.contacts.find((c) => c.id === d.inv.contactId) || {};
   const tpl = { ...DEFAULT_EMAIL, ...(company.settings.email || {}) };
-  const message = `<div style="font-family:Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#222;margin-bottom:28px">${nl(fillEmail(tpl.body, company, d))}</div>`;
+  const message = `<div style="font-family:Inter,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#222;margin-bottom:28px">${nl(fillEmail(tpl.body, company, d))}</div>`;
   return {
     to: contact.email || '', bcc: tpl.bccSelf || '',
     subject: fillEmail(tpl.subject, company, d).replace(/^./, (c) => c.toUpperCase()),
