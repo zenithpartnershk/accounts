@@ -370,3 +370,75 @@ test('recurring invoices', () => {
   assert.equal(c.invoices.at(-1).status, 'draft');
   assert.equal(c.recurring[0].active, false);
 });
+
+// ---- dashboard chart figures tie to the reports ----
+import { addDays } from '../js/core/reports.js';
+import { periodFor, cashByMonth, profitByMonth, bankTrend, cashExpected, agedReceivables, topCosts, topCustomers, incomeByAccount } from '../js/core/charts.js';
+
+test('chart periods', () => {
+  const y = periodFor('year', '2026-06-30', 4);
+  assert.equal(y.months.length, 12);
+  assert.deepEqual([y.from, y.to, y.months[0].label, y.months[11].label], ['2025-07-01', '2026-06-30', 'Jul', 'Jun']);
+  const fy = periodFor('fy', '2026-06-30', 4);
+  assert.deepEqual(fy.months.map((m) => m.key), ['2026-04', '2026-05', '2026-06']);
+  assert.equal(periodFor('fy', '2026-02-10', 4).months.length, 11); // April 2025 to February 2026
+  assert.equal(periodFor('fy', '2026-04-01', 4).months.length, 1);
+  assert.deepEqual(periodFor('year', '2026-01-15', 1).months.map((m) => m.year).filter((v, i, a) => a.indexOf(v) === i), ['2025', '2026']);
+});
+
+test('charts tie to the books', () => {
+  const c = busyCompany();
+  c.transfers.push({ id: 'x1', date: '2026-06-05', fromAccountId: 'bank-hkd', toAccountId: 'bank-usd', fromAmount: 7800, toAmount: 1000, baseAmount: 7800 });
+  c.invoices.push(invoice(c, { id: 'cn', credit: true, date: '2026-06-12', lines: [{ qty: '1', unitPrice: 5000, accountId: acc(c, '4100') }] }));
+  c.invoices.push(invoice(c, { id: 'far', date: '2026-06-20', dueDate: '2026-12-31' }));
+  const a = analyse(c), journals = buildJournals(c, a), today = '2026-06-30';
+  const bankTotal = (to) => { const b = balances(journals, { to }); return (b.get('bank-hkd')?.amount || 0) + (b.get('bank-usd')?.amount || 0); };
+
+  for (const mode of ['year', 'fy']) {
+    const p = periodFor(mode, today, 4);
+    const pl = profitAndLoss(c, journals, p.from, p.to);
+
+    assert.equal(profitByMonth(c, journals, p).reduce((s, m) => s + m.value, 0), pl.netProfit, `${mode} profit`);
+
+    const trend = bankTrend(c, journals, p);
+    assert.equal(trend.at(-1).value, bankTotal(p.to), `${mode} bank end`);
+
+    const cash = cashByMonth(c, journals, p);
+    const net = cash.reduce((s, m) => s + m.in - m.out, 0);
+    assert.equal(net, bankTotal(p.to) - bankTotal(addDays(p.from, -1)), `${mode} cash movement`); // transfers net to nothing in home currency
+
+    assert.equal(topCosts(c, journals, p).total, pl.direct.total + pl.expense.total, `${mode} costs`);
+    assert.equal(incomeByAccount(c, journals, p).total, pl.revenue.total + pl.other.total, `${mode} income`);
+    assert.equal(topCustomers(c, journals, p).total, pl.revenue.total + pl.other.total, `${mode} customers`);
+  }
+
+  const p = periodFor('fy', today, 4);
+  const june = cashByMonth(c, journals, p).find((m) => m.key === '2026-06');
+  assert.deepEqual([june.in, june.out], [311000, 0]); // the 7,800 transfer is not counted as money in or out
+  const cust = topCustomers(c, journals, p);
+  assert.deepEqual(cust.rows.map((r) => [r.label, r.value]), [['Acme Ltd', 30000 + 780000 - 5000 + 10000], ['No contact', 9000]]);
+
+  const ar = agedReceivables(c, a, today);
+  assert.equal(ar.total, balances(journals, { to: today }).get(sysAccount(c, 'ar')).amount);
+  assert.equal(ar.rows.reduce((s, r) => s + r.value, 0), ar.total);
+
+  const exp = cashExpected(c, a, today);
+  assert.equal(exp.buckets.length, 9);
+  const sumIn = exp.buckets.reduce((s, b) => s + b.in, 0) + exp.later.in, sumOut = exp.buckets.reduce((s, b) => s + b.out, 0) + exp.later.out;
+  assert.equal(sumIn, ar.total);
+  assert.equal(-sumOut, balances(journals, { to: '2099-12-31' }).get(sysAccount(c, 'ap')).amount);
+  assert.equal(exp.later.in, 10000);          // due 31 December: beyond eight weeks
+  assert.equal(exp.buckets[0].out, 8800);     // bill due 20 May is overdue
+  assert.ok(exp.buckets[0].in > 0);
+});
+
+test('top lists fold the tail into Other and keep the total', () => {
+  const c = fixture();
+  const codes = ['6000', '6050', '6100', '6150', '6200', '6250', '6300', '6350'];
+  codes.forEach((code, i) => c.bankTxns.push({ id: 't' + i, kind: 'spend', bankAccountId: 'bank-hkd', date: '2026-05-02', rate: '1', taxMode: 'none', lines: [{ amount: (i + 1) * 1000, accountId: acc(c, code) }] }));
+  const t = topCosts(c, buildJournals(c), periodFor('fy', '2026-05-31', 4));
+  assert.equal(t.rows.length, 7);
+  assert.deepEqual(t.rows.at(-1), { label: 'Other', value: 3000, other: true });
+  assert.equal(t.rows[0].value, 8000);
+  assert.equal(t.total, 36000);
+});

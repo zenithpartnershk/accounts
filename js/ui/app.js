@@ -7,6 +7,8 @@ import { Contacts, Accounts, Journals, JournalEditor } from './lists.js';
 import { ReportIndex, Report } from './reports.js';
 import { Companies, Settings } from './companies.js';
 import { HelpPanel } from './assistant.js';
+import { ChartFrame, Columns, Line, Bars, INK } from './charts.js';
+import { periodFor, cashByMonth, profitByMonth, bankTrend, cashExpected, agedReceivables, topCosts, topCustomers, incomeByAccount } from '../core/charts.js';
 
 const NAV = [
   ['dashboard', 'Dashboard'], ['sales', 'Invoices'], ['bills', 'Bills'], ['repeating', 'Repeating'], ['bank', 'Bank'],
@@ -36,6 +38,15 @@ function Dashboard() {
     .sort((a, b) => (a.inv.dueDate < b.inv.dueDate ? -1 : 1));
   const income = pl.revenue.total + pl.other.total, costs = pl.direct.total + pl.expense.total;
   const toReconcile = c.bankLines.filter((l) => !l.matches?.length).length;
+  const [mode, setMode] = useState(() => { try { return localStorage.getItem('chartPeriod') === 'fy' ? 'fy' : 'year'; } catch { return 'year'; } });
+  const pickMode = (m) => { setMode(m); try { localStorage.setItem('chartPeriod', m); } catch { /* private window */ } };
+  const period = periodFor(mode, now, c.settings.fyStartMonth);
+  const span = mode === 'fy' ? 'this financial year' : 'last 12 months';
+  const cash = cashByMonth(c, s.journals, period), profit = profitByMonth(c, s.journals, period), trend = bankTrend(c, s.journals, period);
+  const expected = cashExpected(c, s.analysis, now), ageing = agedReceivables(c, s.analysis, now);
+  const costRows = topCosts(c, s.journals, period), customers = topCustomers(c, s.journals, period), incomeBy = incomeByAccount(c, s.journals, period);
+  const month = (m) => `${m.label} ${m.year}`;
+  const none = (list, ...keys) => list.every((r) => keys.every((k) => !r[k]));
   const sendHeld = () => confirm(`Email ${s.mailHeld.length} invoice(s) now?`) && act(async () => { for (const d of [...s.mailHeld]) await sendInvoiceEmail(d.inv.id); }, 'Sent');
 
   return html`<${Page} title=${c.name}>
@@ -52,6 +63,35 @@ function Dashboard() {
         <div class="muted">Income ${fmt(income, B)} · Costs ${fmt(costs, B)}</div></a>
       <a class="tile" href="#/bank"><div class="tile-name">Bank lines to reconcile</div><div class="tile-figure">${toReconcile}</div>
         <div class="muted">${toReconcile ? 'Match them to keep the books right' : 'All matched'}</div></a>
+    </div>
+    <div class="toolbar"><div class="tabs" role="group" aria-label="Chart period">
+      <button class=${mode === 'year' ? 'on' : ''} aria-pressed=${mode === 'year'} onClick=${() => pickMode('year')}>Last 12 months</button>
+      <button class=${mode === 'fy' ? 'on' : ''} aria-pressed=${mode === 'fy'} onClick=${() => pickMode('fy')}>This financial year</button></div>
+      <span class="muted">Amounts in ${B}</span></div>
+    <div class="charts">
+      <${ChartFrame} title="Money in and out" href="#/bank" note=${`By month, ${span}. Transfers between your accounts left out.`} empty=${none(cash, 'in', 'out')}
+        legend=${[{ name: 'Money in', color: INK.in }, { name: 'Money out', color: INK.out }]}
+        table=${{ head: ['Month', 'Money in', 'Money out'], rows: cash.map((m) => [month(m), m.in, m.out]) }}>
+        <${Columns} groups=${cash} series=${[{ key: 'in', name: 'Money in', color: INK.in }, { key: 'out', name: 'Money out', color: INK.out }]} unitNote="Money in and out by month" /><//>
+      <${ChartFrame} title="Profit by month" href="#/reports/pnl" note=${`Income less costs, ${span}.`} empty=${none(profit, 'value')}
+        legend=${profit.some((m) => m.value < 0) ? [{ name: 'Profit', color: INK.in }, { name: 'Loss', color: INK.loss }] : null}
+        table=${{ head: ['Month', 'Profit'], rows: profit.map((m) => [month(m), m.value]) }}>
+        <${Columns} groups=${profit} series=${[{ key: 'value', name: 'Profit', color: INK.in }]} negColor=${INK.loss} unitNote="Profit by month" /><//>
+      <${ChartFrame} title="Bank balance" href="#/reports/balance" note=${`All bank accounts at each month end, ${span}.`} empty=${none(trend, 'value')}
+        table=${{ head: ['Month end', 'Balance'], rows: trend.map((m) => [month(m), m.value]) }}>
+        <${Line} points=${trend} name="Bank balance" /><//>
+      <${ChartFrame} title="Cash expected" href="#/reports/receivables" note="Due in and out by week, from today, by due date." empty=${none(expected.buckets, 'in', 'out')}
+        legend=${[{ name: 'Due in', color: INK.in }, { name: 'Due out', color: INK.out }]}
+        table=${{ head: ['Week starting', 'Due in', 'Due out'], rows: [...expected.buckets.map((b) => [b.label, b.in, b.out]), ['Later', expected.later.in, expected.later.out]] }}>
+        <${Columns} groups=${expected.buckets} series=${[{ key: 'in', name: 'Due in', color: INK.in }, { key: 'out', name: 'Due out', color: INK.out }]} unitNote="Cash expected by week" labelWidth=${52} /><//>
+      <${ChartFrame} title="Who owes you, by age" href="#/reports/receivables" note="As at today." empty=${none(ageing.rows, 'value')}
+        table=${{ head: ['Age', 'Owed'], rows: ageing.rows.map((r) => [r.label, r.value]) }}><${Bars} rows=${ageing.rows} /><//>
+      <${ChartFrame} title="Top costs" href="#/reports/pnl" note=${`Largest expense accounts, ${span}.`} empty=${!costRows.rows.length}
+        table=${{ head: ['Account', 'Cost'], rows: costRows.rows.map((r) => [r.label, r.value]) }}><${Bars} rows=${costRows.rows} /><//>
+      <${ChartFrame} title="Top customers" href="#/sales" note=${`Income by customer, credit notes taken off, ${span}.`} empty=${!customers.rows.length}
+        table=${{ head: ['Customer', 'Income'], rows: customers.rows.map((r) => [r.label, r.value]) }}><${Bars} rows=${customers.rows} /><//>
+      <${ChartFrame} title="Income by account" href="#/reports/pnl" note=${`Where income came from, ${span}.`} empty=${!incomeBy.rows.length}
+        table=${{ head: ['Account', 'Income'], rows: incomeBy.rows.map((r) => [r.label, r.value]) }}><${Bars} rows=${incomeBy.rows} /><//>
     </div>
     <div class="card"><div class="card-head"><h3>Bank accounts</h3><a href="#/bank">Open bank</a></div>
       ${bankAccounts().length ? html`<table class="grid click"><tbody>${bankAccounts().map((b) => {

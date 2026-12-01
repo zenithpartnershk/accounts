@@ -8,6 +8,12 @@ Basics
 - The left rail has: Dashboard, Invoices, Bills, Repeating, Bank, Contacts, Reports, Accounts, Journals, Settings. The company name at the top of the rail switches company. The line at the bottom of the rail shows whether data is saved to Drive.
 - Documents are Draft until approved. Only approved documents count in the books. An approved document can be edited, voided, or copied. A draft can be deleted.
 
+Dashboard
+- Four figures at the top: owed to you, you owe, profit this financial year, bank lines to reconcile.
+- Eight charts below. A switch sets the period: last 12 months or this financial year. Charts: Money in and out by month (bank money, transfers between own accounts left out), Profit by month, Bank balance at each month end, Cash expected by week for the next 8 weeks from due dates (overdue items in the first bar), Who owes you by age, Top costs, Top customers, Income by account.
+- "Cash expected" and "Who owes you" are always as at today; the switch does not change them.
+- Hover or tab to a bar for its figure. "Show figures" under a chart lists the numbers. A chart's title opens the matching report or page.
+
 Companies
 - Companies page: create a company (name, home currency, financial year start month), open one, remove one from this device, open one stored in Drive, or open a backup file. Home currency cannot be changed later.
 - Settings > Backup > Export downloads the whole company as one file.

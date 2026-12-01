@@ -317,8 +317,41 @@ try {
     await page.goto(url + '#/' + p);
     await page.locator('.page h1').waitFor();
   }
+  // dashboard charts
   await page.goto(url + '#/dashboard');
+  await page.locator('.chart').nth(7).waitFor();
+  assert.equal(await page.locator('.chart').count(), 8);
+  assert.equal(await page.locator('.chart-empty').count(), 0);
+  const chart = (title) => page.locator('.chart', { has: page.getByRole('heading', { name: title }) });
+  // top customers: all income here came from Acme
+  assert.match(await chart('Top customers').locator('.hbar').first().innerText(), /Acme Ltd\s+6,780\.00/);
+  assert.match(await chart('Top costs').innerText(), /Rent\s+250\.00/);
+  assert.match(await chart('Who owes you, by age').locator('.hbar').first().innerText(), /Current\s+5,000\.00/);
+  // hover readout on this month's profit column
+  const profitHits = chart('Profit by month').locator('rect.hit');
+  assert.equal(await profitHits.count(), 12);
+  await profitHits.last().hover();
+  assert.match(await chart('Profit by month').locator('.chart-tip').innerText(), /6,525\.00\s*Profit/);
+  assert.match(await profitHits.last().getAttribute('aria-label'), /Profit 6,525\.00/);
+  // figures table
+  await chart('Money in and out').getByRole('button', { name: 'Show figures' }).click();
+  assert.match(await chart('Money in and out').locator('.chart-table tbody tr').last().innerText(), /1,775\.00\s+250\.00/);
+  // period switch changes the month charts and leaves the "today" charts alone
+  const agedBefore = await chart('Who owes you, by age').innerText();
+  await page.getByRole('button', { name: 'This financial year' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.chart')[1].querySelectorAll('rect.hit').length < 12 || new Date().getMonth() === 11);
+  assert.match(await chart('Profit by month').locator('.chart-note').innerText(), /this financial year/);
+  assert.equal(await chart('Who owes you, by age').innerText(), agedBefore);
+  await page.reload();
+  await page.getByRole('button', { name: 'This financial year', pressed: true }).waitFor(); // choice is remembered
+  await page.getByRole('button', { name: 'Last 12 months' }).click();
   await shot('dashboard');
+  // phone width: one column, no sideways scroll
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.locator('.chart').first().waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await shot('dashboard-phone');
+  await page.setViewportSize({ width: 1280, height: 900 });
 
   // data survives a reload
   await page.reload();

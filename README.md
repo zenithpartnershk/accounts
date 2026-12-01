@@ -13,6 +13,7 @@ A small accounting app that runs in the browser. No server, no build step. Your 
 - Bank accounts in any currency, CSV statement import, reconcile screen
 - Multi-currency with daily exchange rates filled in for you, and realised exchange gain or loss on payment
 - Double-entry ledger, manual journals, lock date
+- Dashboard with eight charts (cash in and out, profit, bank balance, cash expected, ageing, top costs, top customers, income by account), last 12 months or this financial year
 - Reports: profit and loss, balance sheet, trial balance, aged receivables and payables, account transactions, tax summary (CSV export and print)
 - Google Drive save with a daily backup copy, plus manual export and import
 
@@ -47,7 +48,7 @@ The first runs the accounting, sync and email logic in Node. The second drives t
 - **Bill reading is a first draft, never a posting.** Every bill read from a file is a draft with a list of things to check. The on-device reader only gets the supplier, number, dates and total, and struggles with photos. Claude reads every line but still needs your eye.
 - **Foreign bank accounts are not revalued automatically.** Post a manual journal to the bank account to revalue it.
 - **One person at a time.** If two devices change the same company before syncing, the app asks which copy to keep. It does not merge.
-- **Not in this version:** bank feeds, payroll, inventory, fixed-asset depreciation, quotes, purchase orders, tax filing, PDF attachments on email (the invoice is the email body), dashboard charts.
+- **Not in this version:** bank feeds, payroll, inventory, fixed-asset depreciation, quotes, purchase orders, tax filing, PDF attachments on email (the invoice is the email body).
 
 ## Layout
 
