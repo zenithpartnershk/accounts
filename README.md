@@ -9,7 +9,8 @@ A small accounting app that runs in the browser. No server, no build step. Your 
 - Repeating invoices for retainers, with optional email through your Gmail
 - Company logo and a payment details box on invoices, with saved payment details per currency
 - Upload a bill (PDF or photo) and have it read into a draft bill, by Claude or on the device
-- A help panel that answers questions about using the app
+- A help panel that answers questions about using the app and, if you allow it, reads your books to point out likely mistakes
+- Suggested contact and account when reconciling; contacts created from bills and bank lines when the name is clear, flagged when not
 - Bank accounts in any currency, CSV statement import, reconcile screen
 - Multi-currency with daily exchange rates filled in for you, and realised exchange gain or loss on payment
 - Double-entry ledger, manual journals, lock date
@@ -72,7 +73,8 @@ Journals are never stored for invoices, payments or bank items. `js/core/posting
 | You email an invoice | That invoice | Gmail, sent as you |
 | A foreign currency is used | Currency codes and a date | The exchange rate services |
 | You upload a bill with an Anthropic key saved | The bill file, your account names, tax rate names and supplier names | Anthropic |
-| You ask the help panel | Your question, the page you are on, and the app's own guide. Nothing from your books | Anthropic |
+| You ask the help panel, books access off | Your question, the page you are on, and the app's own guide. Nothing from your books | Anthropic |
+| You ask the help panel, books access on | The above, plus whatever the helper looks up in that company: settings, accounts, documents, bank lines, reports, contact names | Anthropic |
 
 Without a Google client ID and without an Anthropic key, nothing but exchange rate lookups leaves the browser.
 

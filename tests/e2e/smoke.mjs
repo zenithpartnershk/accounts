@@ -313,6 +313,48 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.msg.assistant').length === 2 && !document.querySelector('.help-ask button').textContent.includes('Answering'));
   assert.deepEqual(helpCalls[1].messages.map((m) => m.role), ['user', 'assistant', 'user']);
   await shot('help');
+  assert.equal(helpCalls[0].tools, undefined); // books access not given yet: no tools, nothing to read
+
+  // allow books access: the helper calls a read-only tool, gets the findings back, then answers
+  await page.unroute('https://api.anthropic.com/**');
+  const bookCalls = [];
+  await page.route('https://api.anthropic.com/**', async (route) => {
+    const req = route.request();
+    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    bookCalls.push(req.postDataJSON());
+    const ev = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+    const start = ev('message_start', { message: { id: 'msg_' + bookCalls.length, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 } } });
+    const body = bookCalls.length === 1
+      ? start + ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) + ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Let me look.' } }) + ev('content_block_stop', { index: 0 })
+        + ev('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'toolu_1', name: 'run_checks', input: {} } }) + ev('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: '{}' } }) + ev('content_block_stop', { index: 1 })
+        + ev('message_delta', { delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 9 } }) + ev('message_stop', {})
+      : start + ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) + ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'One bill is unpaid: AC-20417.' } }) + ev('content_block_stop', { index: 0 })
+        + ev('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 9 } }) + ev('message_stop', {});
+    return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'text/event-stream' }, body });
+  });
+  await page.getByRole('button', { name: 'Clear' }).click();
+  await page.getByText("Let the helper read Test Co's books?").waitFor(); // asked once per company, off until answered
+  await page.getByRole('button', { name: 'Yes, let it read' }).click();
+  await page.getByText('Books access is on').waitFor();
+  await page.getByRole('button', { name: 'Check my books for mistakes.' }).click();
+  await page.locator('.msg.assistant .said', { hasText: 'One bill is unpaid: AC-20417.' }).waitFor();
+  assert.equal(await page.locator('.msg.assistant .said').innerText(), 'Let me look.\n\nOne bill is unpaid: AC-20417.');
+  assert.equal(bookCalls.length, 2);
+  assert.deepEqual(bookCalls[0].tools.map((t) => t.name).slice(0, 2), ['get_overview', 'run_checks']);
+  assert.ok(bookCalls[0].system[0].text.includes('READING THEIR BOOKS'));
+  const back = bookCalls[1].messages.at(-1);
+  assert.equal(back.role, 'user');
+  assert.equal(back.content[0].type, 'tool_result');
+  assert.equal(back.content[0].tool_use_id, 'toolu_1');
+  const findings = JSON.parse(back.content[0].content).findings;
+  assert.ok(Array.isArray(findings));
+  assert.deepEqual(bookCalls[1].messages.at(-2).content.map((b) => b.type), ['text', 'tool_use']); // assistant turn sent back whole
+  assert.ok(!JSON.stringify(bookCalls).includes('sk-ant-test-key'));
+  // switching it off again removes the tools
+  await page.getByRole('button', { name: 'Turn off' }).click();
+  await page.getByText('Books access is off').waitFor();
+  await shot('help-books');
   await page.getByRole('button', { name: 'Close help' }).click();
 
   // other screens render
