@@ -45,6 +45,7 @@ export function runRecurring(company, today, uid) {
         contactId: t.contactId, date, dueDate: addDays(date, t.dueDays ?? 0),
         currency: t.currency, rate: t.rate, taxMode: t.taxMode, reference: fillPlaceholders(t.reference, date),
         status: locked ? 'draft' : r.createAs,
+        ...(r.autoEmail && t.kind === 'sale' ? { emailPending: true } : {}),
         lines: t.lines.map((l) => ({ ...l, description: fillPlaceholders(l.description, date) })),
       });
       made++;

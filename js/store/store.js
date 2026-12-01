@@ -1,0 +1,230 @@
+// App state: the open company, figures derived from it, and sync status.
+import * as idb from './idb.js';
+import * as drive from './drive.js';
+import { createSync } from './sync.js';
+import { migrate, uid, today, newCompany } from './schema.js';
+import { analyse, buildJournals } from '../core/posting.js';
+import { runRecurring } from '../core/recurring.js';
+import { daysBetween } from '../core/reports.js';
+import { invoiceEmail, buildRawEmail, emailQueue } from '../core/email.js';
+import { GOOGLE_CLIENT_ID } from '../config.js';
+
+export const state = {
+  ready: false,
+  index: [],          // [{ id, name, updatedAt, baseCurrency }]
+  company: null,
+  analysis: null,
+  journals: null,
+  drive: 'off',       // off | signed-out | idle | saving | saved | error | conflict
+  driveMessage: '',
+  conflict: null,     // { remote } while the user decides
+  mailHeld: [],       // approved invoices waiting for a manual send
+};
+
+const listeners = new Set();
+export const subscribe = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
+const emit = () => listeners.forEach((fn) => fn());
+
+const sync = createSync({ drive, meta: { get: idb.getMeta, set: idb.setMeta }, today });
+
+function setCompany(doc) {
+  state.company = doc;
+  state.analysis = doc ? analyse(doc) : null;
+  state.journals = doc ? buildJournals(doc, state.analysis) : null;
+  state.mailHeld = doc ? emailQueue(doc, state.analysis, today(), daysBetween).held : [];
+}
+
+async function refreshIndex() { state.index = await idb.listCompanies(); }
+
+export async function init() {
+  await refreshIndex();
+  const last = localStorage.getItem('lastCompany');
+  if (last && state.index.some((c) => c.id === last)) await openCompany(last);
+  state.ready = true;
+  if (clientId()) state.drive = 'signed-out';
+  emit();
+  if (clientId() && localStorage.getItem('driveConnected')) connectDrive({ interactive: false }).catch(() => {});
+}
+
+export async function openCompany(id) {
+  setCompany(migrate(await idb.getCompany(id)));
+  localStorage.setItem('lastCompany', id);
+  emit();
+  if (drive.isSignedIn()) await pullCurrent();
+  await housekeeping();
+}
+
+export function closeCompany() {
+  setCompany(null);
+  localStorage.removeItem('lastCompany');
+  emit();
+}
+
+// Work that falls due when the books are opened: repeating invoices, then email.
+async function housekeeping() {
+  if (!state.company) return;
+  const probe = structuredClone(state.company);
+  if (runRecurring(probe, today(), uid) > 0) await update((c) => { runRecurring(c, today(), uid); });
+  await sendQueuedMail();
+}
+
+// Apply a change. `fn` edits a copy; if it throws, nothing is saved.
+export async function update(fn) {
+  const draft = structuredClone(state.company);
+  const result = fn(draft);
+  draft.updatedAt = new Date().toISOString();
+  setCompany(draft);
+  emit();
+  await idb.putCompany(draft);
+  await sync.markDirty(draft.id);
+  await refreshIndex();
+  schedulePush();
+  return result;
+}
+
+export async function createCompany(opts) {
+  const doc = newCompany(opts);
+  await idb.putCompany(doc);
+  await refreshIndex();
+  await openCompany(doc.id);
+  schedulePush();
+}
+
+// From a backup file. A file for a company already here replaces it.
+export async function importCompany(doc) {
+  migrate(doc);
+  await idb.putCompany(doc);
+  await sync.markDirty(doc.id);
+  await refreshIndex();
+  await openCompany(doc.id);
+}
+
+export async function removeCompany(id) {
+  await idb.deleteCompany(id);
+  await idb.deleteMeta('sync:' + id);
+  if (state.company?.id === id) closeCompany();
+  await refreshIndex();
+  emit();
+}
+
+// ---- Google Drive ----
+
+export const clientId = () => localStorage.getItem('googleClientId') || GOOGLE_CLIENT_ID || '';
+export const setClientId = (v) => { localStorage.setItem('googleClientId', v.trim()); state.drive = v.trim() ? 'signed-out' : 'off'; emit(); };
+export const mailEnabled = () => localStorage.getItem('gmailEnabled') === '1';
+
+function setDrive(status, message = '') { state.drive = status; state.driveMessage = message; emit(); }
+
+export async function connectDrive({ interactive = true, gmail = mailEnabled() } = {}) {
+  try {
+    await drive.signIn(clientId(), { interactive, gmail });
+  } catch (e) {
+    setDrive('signed-out', interactive ? e.message : '');
+    if (interactive) throw e;
+    return;
+  }
+  localStorage.setItem('driveConnected', '1');
+  localStorage.setItem('gmailEnabled', gmail && drive.canSendMail() ? '1' : '0');
+  setDrive('idle');
+  if (state.company) { await pullCurrent(); await pushNow(); await sendQueuedMail(); }
+}
+
+export function disconnectDrive() {
+  drive.signOut();
+  localStorage.removeItem('driveConnected');
+  setDrive('signed-out');
+}
+
+async function pullCurrent() {
+  try {
+    const r = await sync.pull(state.company);
+    if (r.status === 'updated') {
+      const doc = migrate(r.company);
+      await idb.putCompany(doc);
+      setCompany(doc);
+      await refreshIndex();
+      setDrive('saved');
+    } else if (r.status === 'conflict') {
+      state.conflict = { remote: r.remote };
+      setDrive('conflict');
+    }
+  } catch (e) { setDrive('error', e.message); }
+}
+
+let timer;
+function schedulePush() {
+  if (state.drive === 'off' || state.drive === 'signed-out') return;
+  clearTimeout(timer);
+  timer = setTimeout(pushNow, 2500);
+}
+
+let pushing = false, again = false;
+export async function pushNow(opts) {
+  if (!state.company || state.drive === 'off' || state.drive === 'signed-out' || (state.drive === 'conflict' && !opts?.force)) return;
+  if (pushing) { again = true; return; }
+  pushing = true;
+  setDrive('saving');
+  try {
+    const r = await sync.push(state.company, opts);
+    if (r.status === 'conflict') { state.conflict = { remote: r.remote }; setDrive('conflict'); }
+    else setDrive('saved');
+  } catch (e) {
+    setDrive(e.message.includes('Sign-in') || e.status === 401 ? 'signed-out' : 'error', e.message);
+  } finally {
+    pushing = false;
+    if (again) { again = false; schedulePush(); }
+  }
+}
+
+// keep: 'local' overwrites Drive; 'remote' replaces this device's copy.
+export async function resolveConflict(keep) {
+  state.conflict = null;
+  if (keep === 'local') return pushNow({ force: true });
+  try {
+    const r = await sync.pull(state.company, { force: true });
+    const doc = migrate(r.company);
+    await idb.putCompany(doc);
+    setCompany(doc);
+    await refreshIndex();
+    setDrive('saved');
+  } catch (e) { setDrive('error', e.message); }
+}
+
+export const listRemote = () => sync.listRemote();
+
+export async function openRemote(fileId) {
+  const doc = migrate(await sync.fetchRemote(fileId));
+  await idb.putCompany(doc);
+  await refreshIndex();
+  await openCompany(doc.id);
+}
+
+// ---- Email ----
+
+export const canSendMail = () => drive.canSendMail();
+
+export async function sendInvoiceEmail(id) {
+  const d = state.analysis.docs.get(id);
+  const mail = invoiceEmail(state.company, d);
+  if (!mail.to) throw new Error('This contact has no email address.');
+  if (!drive.canSendMail()) throw new Error('Connect Google with email turned on (Settings) to send.');
+  await drive.sendMail(buildRawEmail(mail));
+  await update((c) => {
+    const inv = c.invoices.find((i) => i.id === id);
+    inv.sentAt = new Date().toISOString();
+    delete inv.emailPending;
+  });
+}
+
+// Send repeating invoices flagged for auto email. Returns how many went out.
+async function sendQueuedMail() {
+  if (!state.company || !drive.canSendMail()) return 0;
+  const { auto } = emailQueue(state.company, state.analysis, today(), daysBetween);
+  let sent = 0;
+  for (const d of auto) {
+    try { await sendInvoiceEmail(d.inv.id); sent++; } catch (e) { setDrive(state.drive, `Email failed: ${e.message}`); break; }
+  }
+  return sent;
+}
+
+export { uid, today };

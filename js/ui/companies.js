@@ -1,0 +1,152 @@
+import { html, useState, useEffect, useStore, go, fmtDate, base, act, download, Field, Page, Empty, CurrencySelect } from './lib.js';
+import { state, update, uid, openCompany, createCompany, importCompany, removeCompany, clientId, setClientId, connectDrive, disconnectDrive,
+  listRemote, openRemote, mailEnabled, canSendMail } from '../store/store.js';
+import { DEFAULT_EMAIL } from '../core/email.js';
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const driveOn = (s) => ['idle', 'saving', 'saved', 'error', 'conflict'].includes(s.drive);
+
+export const exportCompany = (c) => download(`${c.name} ${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(c, null, 1));
+
+// ---- company picker ----
+
+export function Companies() {
+  const s = useStore();
+  const [form, setForm] = useState({ name: '', baseCurrency: 'HKD', fyStartMonth: 1 });
+  const [remote, setRemote] = useState(null);
+  useEffect(() => { if (driveOn(s)) listRemote().then(setRemote).catch(() => setRemote([])); }, [s.drive === 'off' || s.drive === 'signed-out']);
+
+  const create = () => act(async () => {
+    if (!form.name.trim()) throw new Error('Give the company a name.');
+    await createCompany({ ...form, name: form.name.trim(), fyStartMonth: +form.fyStartMonth });
+    go('dashboard');
+  });
+  const open = (id) => act(async () => { await openCompany(id); go('dashboard'); });
+  const fromFile = (file) => act(async () => {
+    const doc = JSON.parse(await file.text());
+    if (s.index.some((c) => c.id === doc.id) && !confirm('This company is already on this device. Replace it with the file?')) return;
+    await importCompany(doc);
+    go('dashboard');
+  });
+  const remove = (c) => confirm(`Remove "${c.name}" from this device?${driveOn(s) ? ' The copy in Google Drive stays.' : ' Export a backup first if you want to keep it.'}`)
+    && act(() => removeCompany(c.id));
+  const local = new Set(s.index.map((c) => c.id));
+  const onlyRemote = (remote || []).filter((r) => !local.has(r.companyId));
+
+  return html`<${Page} title="Companies">
+    ${s.index.length > 0 && html`<div class="card"><table class="grid">
+      <thead><tr><th>Company</th><th>Currency</th><th>Last changed</th><th></th></tr></thead>
+      <tbody>${s.index.map((c) => html`<tr key=${c.id}><td><strong>${c.name}</strong>${s.company?.id === c.id ? html` <span class="tag good">open</span>` : ''}</td><td>${c.baseCurrency}</td>
+        <td>${fmtDate((c.updatedAt || '').slice(0, 10))}</td>
+        <td class="row-actions"><button class="primary" onClick=${() => open(c.id)}>Open</button><button class="danger" onClick=${() => remove(c)}>Remove</button></td></tr>`)}</tbody>
+    </table></div>`}
+    <div class="card">
+      <h3>New company</h3>
+      <div class="form-grid">
+        <${Field} label="Name"><input value=${form.name} onInput=${(e) => setForm({ ...form, name: e.target.value })} onKeyDown=${(e) => e.key === 'Enter' && create()} /><//>
+        <${Field} label="Home currency" hint="Cannot be changed later"><${CurrencySelect} value=${form.baseCurrency} onChange=${(v) => setForm({ ...form, baseCurrency: v })} /><//>
+        <${Field} label="Financial year starts"><select value=${form.fyStartMonth} onChange=${(e) => setForm({ ...form, fyStartMonth: e.target.value })}>
+          ${MONTHS.map((m, i) => html`<option value=${i + 1}>${m}</option>`)}</select><//>
+        <div class="form-end"><button class="primary" onClick=${create}>Create company</button></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Google Drive</h3>
+      ${s.drive === 'off' && html`<p class="muted">Not set up. Paste a Google client ID in Settings (see docs/SETUP.md) to keep your books in Drive. Until then, data stays in this browser: use Export to back up.</p>`}
+      ${s.drive === 'signed-out' && html`<p>Not connected. <button class="primary" onClick=${() => act(() => connectDrive())}>Connect Google Drive</button></p>`}
+      ${driveOn(s) && html`<p>Connected. Companies save to the <strong>Ledger</strong> folder in your Drive.</p>
+        ${onlyRemote.length > 0 && html`<table class="grid"><thead><tr><th>In Drive, not on this device</th><th>Changed</th><th></th></tr></thead>
+          <tbody>${onlyRemote.map((r) => html`<tr key=${r.fileId}><td>${r.name}</td><td>${fmtDate((r.modifiedTime || '').slice(0, 10))}</td>
+            <td class="row-actions"><button class="primary" onClick=${() => act(async () => { await openRemote(r.fileId); go('dashboard'); })}>Open</button></td></tr>`)}</tbody></table>`}`}
+    </div>
+    <div class="card">
+      <h3>Backup file</h3>
+      <p class="muted">Open a company from a file exported by this app.</p>
+      <input type="file" accept=".json,application/json" onChange=${(e) => e.target.files[0] && fromFile(e.target.files[0])} />
+    </div>
+  <//>`;
+}
+
+// ---- settings ----
+
+export function Settings() {
+  const s = useStore();
+  const c = s.company;
+  const [f, setF] = useState(() => structuredClone({ name: c.name, ...c.settings, email: { ...DEFAULT_EMAIL, bccSelf: '', ...(c.settings.email || {}) } }));
+  const [cid, setCid] = useState(clientId());
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const setRate = (i, patch) => setF({ ...f, taxRates: f.taxRates.map((t, k) => (k === i ? { ...t, ...patch } : t)) });
+  const rateUsed = (id) => c.invoices.some((i) => i.lines.some((l) => l.taxRateId === id)) || c.bankTxns.some((t) => t.lines.some((l) => l.taxRateId === id))
+    || c.recurring.some((r) => r.template.lines.some((l) => l.taxRateId === id));
+
+  const save = () => act(async () => {
+    const { name, ...settings } = f;
+    if (!name.trim()) throw new Error('Company name is missing.');
+    for (const t of settings.taxRates) if (!t.name.trim() || !/^\d+(\.\d+)?$/.test(String(t.rate).trim())) throw new Error('Each tax rate needs a name and a percent, e.g. 7.5');
+    settings.taxRates = settings.taxRates.map((t) => ({ ...t, name: t.name.trim(), rate: String(t.rate).trim() }));
+    for (const k of ['nextInvoiceNumber', 'nextCreditNumber']) settings[k] = Math.max(1, Math.round(+settings[k]) || 1);
+    settings.paymentTermsDays = Math.max(0, Math.round(+settings.paymentTermsDays) || 0);
+    settings.fyStartMonth = +settings.fyStartMonth;
+    settings.lockDate = settings.lockDate || null;
+    await update((d) => { d.name = name.trim(); d.settings = settings; });
+  }, 'Settings saved');
+
+  const mailOn = mailEnabled() && canSendMail();
+  return html`<${Page} title="Settings" actions=${html`<button class="primary" onClick=${save}>Save settings</button>`}>
+    <div class="card"><h3>Company</h3><div class="form-grid">
+      <${Field} label="Name"><input value=${f.name} onInput=${set('name')} /><//>
+      <${Field} label="Tax number"><input value=${f.taxNumber} onInput=${set('taxNumber')} /><//>
+      <${Field} label="Home currency"><input value=${f.baseCurrency} disabled /><//>
+      <${Field} label="Address (shown on invoices)" class="wide"><textarea rows="3" value=${f.address} onInput=${set('address')} /><//>
+      <${Field} label="Invoice footer (payment details, terms)" class="wide"><textarea rows="3" value=${f.invoiceNotes} onInput=${set('invoiceNotes')} /><//>
+    </div></div>
+
+    <div class="card"><h3>Books</h3><div class="form-grid">
+      <${Field} label="Financial year starts"><select value=${f.fyStartMonth} onChange=${set('fyStartMonth')}>${MONTHS.map((m, i) => html`<option value=${i + 1}>${m}</option>`)}</select><//>
+      <${Field} label="Lock date" hint="Nothing dated on or before this can be changed"><input type="date" value=${f.lockDate || ''} onInput=${set('lockDate')} /><//>
+      <${Field} label="Payment terms (days)"><input class="num" type="number" min="0" value=${f.paymentTermsDays} onInput=${set('paymentTermsDays')} /><//>
+      <${Field} label="Invoice prefix"><input value=${f.invoicePrefix} onInput=${set('invoicePrefix')} /><//>
+      <${Field} label="Next invoice number"><input class="num" type="number" min="1" value=${f.nextInvoiceNumber} onInput=${set('nextInvoiceNumber')} /><//>
+      <${Field} label="Credit note prefix"><input value=${f.creditPrefix} onInput=${set('creditPrefix')} /><//>
+      <${Field} label="Next credit note number"><input class="num" type="number" min="1" value=${f.nextCreditNumber} onInput=${set('nextCreditNumber')} /><//>
+    </div></div>
+
+    <div class="card"><div class="card-head"><h3>Tax rates</h3><button onClick=${() => setF({ ...f, taxRates: [...f.taxRates, { id: uid(), name: '', rate: '' }] })}>Add tax rate</button></div>
+      ${f.taxRates.length ? html`<table class="grid lines-table"><thead><tr><th>Name</th><th class="num w-amt">Percent</th><th class="w-x"></th></tr></thead>
+        <tbody>${f.taxRates.map((t, i) => html`<tr key=${t.id}><td><input value=${t.name} placeholder="e.g. GST" onInput=${(e) => setRate(i, { name: e.target.value })} /></td>
+          <td><input class="num" inputmode="decimal" value=${t.rate} onInput=${(e) => setRate(i, { rate: e.target.value })} /></td>
+          <td>${!rateUsed(t.id) && html`<button class="icon" aria-label="Remove" onClick=${() => setF({ ...f, taxRates: f.taxRates.filter((_, k) => k !== i) })}>×</button>`}</td></tr>`)}</tbody></table>`
+        : html`<p class="muted">No sales tax. Add a rate here if you charge GST or VAT.</p>`}
+      ${f.taxRates.length > 0 && html`<div class="form-grid"><${Field} label="New invoices are"><select value=${f.defaultTaxMode} onChange=${set('defaultTaxMode')}>
+        <option value="exclusive">Tax exclusive</option><option value="inclusive">Tax inclusive</option></select><//></div>`}
+    </div>
+
+    <div class="card"><h3>Invoice email</h3>
+      <p class="muted">Words in [brackets] are filled in: [Contact] [Type] [Number] [Total] [Amount Due] [Currency] [Date] [Due Date] [Reference] [Company]. The invoice itself goes below your message.</p>
+      <div class="form-grid">
+        <${Field} label="Subject" class="wide"><input value=${f.email.subject} onInput=${(e) => setF({ ...f, email: { ...f.email, subject: e.target.value } })} /><//>
+        <${Field} label="Message" class="wide"><textarea rows="6" value=${f.email.body} onInput=${(e) => setF({ ...f, email: { ...f.email, body: e.target.value } })} /><//>
+        <${Field} label="Send me a copy (Bcc)" hint="Optional"><input type="email" value=${f.email.bccSelf} onInput=${(e) => setF({ ...f, email: { ...f.email, bccSelf: e.target.value } })} /><//>
+      </div>
+    </div>
+
+    <div class="card"><h3>Google Drive and Gmail</h3>
+      <p class="muted">These apply to this browser, for all companies. Setup steps are in docs/SETUP.md.</p>
+      <div class="form-grid">
+        <${Field} label="Google client ID" class="wide"><input value=${cid} placeholder="1234-abc.apps.googleusercontent.com" onInput=${(e) => setCid(e.target.value)} onBlur=${() => cid.trim() !== clientId() && setClientId(cid)} /><//>
+      </div>
+      <p>Drive: <strong>${driveOn(s) ? 'connected' : s.drive === 'off' ? 'not set up' : 'not connected'}</strong> · Email: <strong>${mailOn ? 'on' : 'off'}</strong></p>
+      <div class="actions left">
+        ${s.drive !== 'off' && !driveOn(s) && html`<button class="primary" onClick=${() => act(() => connectDrive({ gmail: false }))}>Connect Drive</button>`}
+        ${s.drive !== 'off' && !mailOn && html`<button onClick=${() => act(() => connectDrive({ gmail: true }), 'Connected')}>Connect Drive and allow sending email</button>`}
+        ${mailOn && html`<button onClick=${() => act(() => connectDrive({ gmail: false }))}>Turn email off</button>`}
+        ${driveOn(s) && html`<button onClick=${disconnectDrive}>Disconnect</button>`}
+      </div>
+    </div>
+
+    <div class="card"><h3>Backup</h3>
+      <p class="muted">Download the whole company as one file. It opens again from the Companies page.</p>
+      <button onClick=${() => exportCompany(state.company)}>Export ${c.name}</button>
+    </div>
+  <//>`;
+}
