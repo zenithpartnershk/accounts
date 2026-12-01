@@ -1,0 +1,372 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mulDec, convert, parseAmount, formatAmount, toPlain, impliedRate, decimals } from '../js/core/money.js';
+import { lineAmounts, docTotals } from '../js/core/tax.js';
+import { analyse, buildJournals } from '../js/core/posting.js';
+import { balances, profitAndLoss, balanceSheet, trialBalance, aged, accountTransactions, taxSummary, fyStart } from '../js/core/reports.js';
+import { parseCsv, parseDate, guessMapping, rowsToLines, dedupe, toCsv } from '../js/core/csv.js';
+import { suggest } from '../js/core/matching.js';
+import { validateJournal, validateInvoice, validatePayment } from '../js/core/validate.js';
+import { sysAccount } from '../js/core/accounts.js';
+import { newCompany, migrate } from '../js/store/schema.js';
+import { stepDate, runRecurring, takeNumber, fillPlaceholders } from '../js/core/recurring.js';
+
+const acc = (c, code) => c.accounts.find((a) => a.code === code).id;
+
+function fixture() {
+  const c = newCompany({ name: 'Test Co', baseCurrency: 'HKD', fyStartMonth: 4 });
+  c.settings.taxRates = [{ id: 'gst', name: 'GST', rate: '10' }];
+  c.accounts.push({ id: 'bank-hkd', code: '1000', name: 'HKD Bank', type: 'bank', currency: 'HKD' });
+  c.accounts.push({ id: 'bank-usd', code: '1010', name: 'USD Bank', type: 'bank', currency: 'USD' });
+  c.contacts.push({ id: 'cust', name: 'Acme Ltd' }, { id: 'supp', name: 'Paper Supplies' });
+  return c;
+}
+
+const invoice = (c, o) => ({
+  id: o.id, kind: 'sale', credit: false, number: o.id.toUpperCase(), contactId: 'cust', date: '2026-05-01', dueDate: '2026-05-31',
+  currency: 'HKD', rate: '1', status: 'approved', taxMode: 'exclusive',
+  lines: [{ description: 'Work', qty: '1', unitPrice: 10000, accountId: acc(c, '4000'), taxRateId: null }], ...o,
+});
+
+const bal = (c, id) => balances(buildJournals(c)).get(id)?.amount || 0;
+
+function assertBalanced(c) {
+  const journals = buildJournals(c);
+  for (const j of journals) assert.equal(j.lines.reduce((s, l) => s + l.amount, 0), 0, `journal ${j.id} out of balance`);
+  return journals;
+}
+
+test('money: rounding, parsing, formatting', () => {
+  assert.equal(mulDec(1005, '0.5'), 503);        // half away from zero
+  assert.equal(mulDec(-1005, '0.5'), -503);
+  assert.equal(mulDec(333, '3'), 999);
+  assert.equal(convert(100000, 'USD', 'HKD', '7.8'), 780000);
+  assert.equal(decimals('JPY'), 0);
+  assert.equal(convert(10000, 'USD', 'JPY', '150.25'), 15025); // 100.00 USD -> 15025 JPY
+  assert.equal(convert(15025, 'JPY', 'USD', '0.0066'), 9917);
+  assert.equal(parseAmount('1,234.56', 'HKD'), 123456);
+  assert.equal(parseAmount('(12.5)', 'HKD'), -1250);
+  assert.equal(parseAmount('-0.07', 'HKD'), -7);
+  assert.equal(parseAmount('HK$ 99', 'HKD'), 9900);
+  assert.equal(parseAmount('abc', 'HKD'), null);
+  assert.equal(parseAmount('1500', 'JPY'), 1500);
+  assert.equal(formatAmount(123456789, 'HKD'), '1,234,567.89');
+  assert.equal(formatAmount(-5, 'HKD', { parens: true }), '(0.05)');
+  assert.equal(toPlain(-1250, 'HKD'), '-12.50');
+  assert.equal(impliedRate(100000, 'USD', 775000, 'HKD'), '7.750000');
+});
+
+test('tax: exclusive, inclusive, none', () => {
+  const rates = [{ id: 'gst', name: 'GST', rate: '10' }, { id: 'odd', name: 'Odd', rate: '7.5' }];
+  assert.deepEqual(lineAmounts({ qty: '2', unitPrice: 10000, taxRateId: 'gst' }, 'exclusive', rates), { net: 20000, tax: 2000 });
+  assert.deepEqual(lineAmounts({ qty: '1', unitPrice: 11000, taxRateId: 'gst' }, 'inclusive', rates), { net: 10000, tax: 1000 });
+  assert.deepEqual(lineAmounts({ qty: '1', unitPrice: 11000, taxRateId: 'gst' }, 'none', rates), { net: 11000, tax: 0 });
+  assert.deepEqual(lineAmounts({ qty: '1', unitPrice: 9999, taxRateId: 'odd' }, 'exclusive', rates), { net: 9999, tax: 750 });
+  assert.deepEqual(lineAmounts({ qty: '1.5', unitPrice: 333, taxRateId: null }, 'exclusive', rates), { net: 500, tax: 0 });
+  const t = docTotals({ taxMode: 'inclusive', lines: [{ amount: 10750, taxRateId: 'odd' }] }, rates);
+  assert.equal(t.net + t.tax, 10750);
+  assert.equal(t.tax, 750);
+});
+
+test('sale invoice with tax posts to AR, sales and tax', () => {
+  const c = fixture();
+  c.invoices.push(invoice(c, { id: 'i1', lines: [{ qty: '2', unitPrice: 10000, accountId: acc(c, '4000'), taxRateId: 'gst' }] }));
+  assertBalanced(c);
+  assert.equal(bal(c, sysAccount(c, 'ar')), 22000);
+  assert.equal(bal(c, acc(c, '4000')), -20000);
+  assert.equal(bal(c, sysAccount(c, 'tax')), -2000);
+});
+
+test('drafts and voids do not post', () => {
+  const c = fixture();
+  c.invoices.push(invoice(c, { id: 'i1', status: 'draft' }), invoice(c, { id: 'i2', status: 'void' }));
+  assert.equal(buildJournals(c).length, 0);
+});
+
+test('part payments clear the invoice', () => {
+  const c = fixture();
+  c.invoices.push(invoice(c, { id: 'i1' }));
+  c.payments.push({ id: 'p1', invoiceId: 'i1', date: '2026-05-10', bankAccountId: 'bank-hkd', amount: 4000, bankAmount: 4000, baseAmount: 4000 });
+  let a = analyse(c);
+  assert.equal(a.docs.get('i1').state, 'part');
+  assert.equal(a.docs.get('i1').outstanding, 6000);
+  c.payments.push({ id: 'p2', invoiceId: 'i1', date: '2026-05-20', bankAccountId: 'bank-hkd', amount: 6000, bankAmount: 6000, baseAmount: 6000 });
+  a = analyse(c);
+  assert.equal(a.docs.get('i1').state, 'paid');
+  assertBalanced(c);
+  assert.equal(bal(c, sysAccount(c, 'ar')), 0);
+  assert.equal(bal(c, 'bank-hkd'), 10000);
+  assert.equal(bal(c, sysAccount(c, 'fx')), 0);
+});
+
+test('bill and bill payment', () => {
+  const c = fixture();
+  c.invoices.push(invoice(c, { id: 'b1', kind: 'bill', contactId: 'supp', lines: [{ qty: '1', unitPrice: 5000, accountId: acc(c, '6200'), taxRateId: 'gst' }] }));
+  assert.equal(bal(c, sysAccount(c, 'ap')), -5500);
+  assert.equal(bal(c, acc(c, '6200')), 5000);
+  assert.equal(bal(c, sysAccount(c, 'tax')), 500);
+  c.payments.push({ id: 'p1', invoiceId: 'b1', date: '2026-05-10', bankAccountId: 'bank-hkd', amount: 5500, bankAmount: 5500, baseAmount: 5500 });
+  assertBalanced(c);
+  assert.equal(bal(c, sysAccount(c, 'ap')), 0);
+  assert.equal(bal(c, 'bank-hkd'), -5500);
+});
+
+test('foreign invoice paid at another rate posts realised FX', () => {
+  const c = fixture();
+  c.invoices.push(invoice(c, { id: 'i1', currency: 'USD', rate: '7.8', lines: [{ qty: '1', unitPrice: 100000, accountId: acc(c, '4000') }] }));
+  assert.equal(bal(c, sysAccount(c, 'ar')), 780000);
+  // USD 1,000 lands in the HKD account as HKD 7,750: a loss of HKD 50.
+  c.payments.push({ id: 'p1', invoiceId: 'i1', date: '2026-05-15', bankAccountId: 'bank-hkd', amount: 100000, bankAmount: 775000, baseAmount: 775000 });
+  assertBalanced(c);
+  assert.equal(bal(c, sysAccount(c, 'ar')), 0);
+  assert.equal(bal(c, 'bank-hkd'), 775000);
+  assert.equal(bal(c, sysAccount(c, 'fx')), 5000);
+});
+
+test('foreign bill paid from a foreign bank tracks foreign balance and FX gain', () => {
+  const c = fixture();
+  c.invoices.push(invoice(c, { id: 'b1', kind: 'bill', contactId: 'supp', currency: 'USD', rate: '7.8', lines: [{ qty: '1', unitPrice: 20000, accountId: acc(c, '6200') }] }));
+  // Paid USD 200 when the rate was 7.75: cost HKD 1,550 against HKD 1,560 owed.
+  c.payments.push({ id: 'p1', invoiceId: 'b1', date: '2026-05-15', bankAccountId: 'bank-usd', amount: 20000, bankAmount: 20000, baseAmount: 155000 });
+  assertBalanced(c);
+  const b = balances(buildJournals(c));
+  assert.equal(b.get(sysAccount(c, 'ap'))?.amount || 0, 0);
+  assert.deepEqual(b.get('bank-usd'), { amount: -155000, f: -20000 });
+  assert.equal(b.get(sysAccount(c, 'fx')).amount, -1000); // credit = gain
+});
+
+test('foreign part payments leave no rounding dust in AR', () => {
+  const c = fixture();
+  c.invoices.push(invoice(c, { id: 'i1', currency: 'USD', rate: '7.7777', lines: [{ qty: '1', unitPrice: 10000, accountId: acc(c, '4000') }] }));
+  for (const [id, amount, date] of [['p1', 3333, '2026-05-02'], ['p2', 3333, '2026-05-03'], ['p3', 3334, '2026-05-04']]) {
+    const base = convert(amount, 'USD', 'HKD', '7.7777');
+    c.payments.push({ id, invoiceId: 'i1', date, bankAccountId: 'bank-hkd', amount, bankAmount: base, baseAmount: base });
+  }
+  assertBalanced(c);
+  assert.equal(bal(c, sysAccount(c, 'ar')), 0);
+  assert.ok(Math.abs(bal(c, sysAccount(c, 'fx'))) <= 2);
+});
+
+test('credit note applied to an invoice', () => {
+  const c = fixture();
+  c.invoices.push(invoice(c, { id: 'i1' }), invoice(c, { id: 'cn1', credit: true, lines: [{ qty: '1', unitPrice: 3000, accountId: acc(c, '4000') }] }));
+  assert.equal(bal(c, sysAccount(c, 'ar')), 7000);
+  assert.equal(bal(c, acc(c, '4000')), -7000);
+  c.allocations.push({ id: 'a1', invoiceId: 'i1', creditId: 'cn1', date: '2026-05-05', amount: 3000 });
+  const a = analyse(c);
+  assert.equal(a.docs.get('cn1').state, 'paid');
+  assert.equal(a.docs.get('i1').outstanding, 7000);
+  assertBalanced(c);
+  assert.equal(bal(c, sysAccount(c, 'ar')), 7000);
+});
+
+test('credit note refunded from the bank', () => {
+  const c = fixture();
+  c.invoices.push(invoice(c, { id: 'cn1', credit: true }));
+  c.payments.push({ id: 'p1', invoiceId: 'cn1', date: '2026-05-06', bankAccountId: 'bank-hkd', amount: 10000, bankAmount: 10000, baseAmount: 10000 });
+  assertBalanced(c);
+  assert.equal(bal(c, sysAccount(c, 'ar')), 0);
+  assert.equal(bal(c, 'bank-hkd'), -10000);
+});
+
+test('spend money, receive money, transfer and manual journal', () => {
+  const c = fixture();
+  c.bankTxns.push({ id: 't1', kind: 'spend', bankAccountId: 'bank-hkd', date: '2026-05-02', rate: '1', taxMode: 'inclusive', lines: [{ amount: 1100, accountId: acc(c, '6050'), taxRateId: 'gst' }] });
+  c.bankTxns.push({ id: 't2', kind: 'receive', bankAccountId: 'bank-usd', date: '2026-05-03', rate: '7.8', taxMode: 'none', lines: [{ amount: 50000, accountId: acc(c, '3000') }] });
+  c.transfers.push({ id: 'x1', date: '2026-05-04', fromAccountId: 'bank-usd', toAccountId: 'bank-hkd', fromAmount: 10000, toAmount: 77900, baseAmount: 77900 });
+  c.journals.push({ id: 'j1', date: '2026-05-05', narration: 'Accrual', lines: [{ accountId: acc(c, '6100'), debit: 2500 }, { accountId: acc(c, '2300'), credit: 2500 }] });
+  assertBalanced(c);
+  const b = balances(buildJournals(c));
+  assert.equal(b.get(acc(c, '6050')).amount, 1000);
+  assert.equal(b.get(sysAccount(c, 'tax')).amount, 100);
+  assert.deepEqual(b.get('bank-usd'), { amount: 390000 - 77900, f: 40000 });
+  assert.equal(b.get('bank-hkd').amount, -1100 + 77900);
+  assert.equal(b.get(acc(c, '2300')).amount, -2500);
+});
+
+function busyCompany() {
+  const c = fixture();
+  c.invoices.push(
+    invoice(c, { id: 'old', date: '2026-02-01', dueDate: '2026-02-15', lines: [{ qty: '1', unitPrice: 50000, accountId: acc(c, '4000'), taxRateId: 'gst' }] }),
+    invoice(c, { id: 'i1', date: '2026-05-01', dueDate: '2026-05-31', lines: [{ qty: '3', unitPrice: 10000, accountId: acc(c, '4000'), taxRateId: 'gst' }] }),
+    invoice(c, { id: 'i2', date: '2026-06-01', dueDate: '2026-06-10', currency: 'USD', rate: '7.8', lines: [{ qty: '1', unitPrice: 100000, accountId: acc(c, '4000') }] }),
+    invoice(c, { id: 'b1', kind: 'bill', contactId: 'supp', date: '2026-05-03', dueDate: '2026-05-20', lines: [{ qty: '1', unitPrice: 8000, accountId: acc(c, '5000'), taxRateId: 'gst' }] }),
+  );
+  c.payments.push(
+    { id: 'p0', invoiceId: 'old', date: '2026-03-01', bankAccountId: 'bank-hkd', amount: 55000, bankAmount: 55000, baseAmount: 55000 },
+    { id: 'p1', invoiceId: 'i1', date: '2026-05-20', bankAccountId: 'bank-hkd', amount: 13000, bankAmount: 13000, baseAmount: 13000 },
+    { id: 'p2', invoiceId: 'i2', date: '2026-06-20', bankAccountId: 'bank-usd', amount: 40000, bankAmount: 40000, baseAmount: 311000 },
+  );
+  c.bankTxns.push({ id: 't1', kind: 'spend', bankAccountId: 'bank-hkd', date: '2026-05-08', rate: '1', taxMode: 'exclusive', lines: [{ amount: 2000, accountId: acc(c, '6250'), taxRateId: null }] });
+  c.bankTxns.push({ id: 't2', kind: 'receive', bankAccountId: 'bank-hkd', date: '2026-04-02', rate: '1', taxMode: 'none', lines: [{ amount: 9000, accountId: acc(c, '4900') }] });
+  return c;
+}
+
+test('reports tie out', () => {
+  const c = busyCompany();
+  const journals = assertBalanced(c);
+  const asAt = '2026-06-30';
+
+  const tb = trialBalance(c, journals, asAt);
+  assert.equal(tb.debit, tb.credit);
+
+  const pl = profitAndLoss(c, journals, fyStart(asAt, 4), asAt);
+  assert.equal(pl.revenue.total, 30000 + 780000);
+  assert.equal(pl.direct.total, 8000);
+  assert.equal(pl.grossProfit, 802000);
+  assert.equal(pl.other.total, 9000);
+  // expenses: rent 2000, FX loss on part payment 40000c USD: 312000 carried vs 311000 received = 1000
+  assert.equal(pl.expense.total, 3000);
+  assert.equal(pl.netProfit, 802000 - 3000 + 9000);
+
+  const bs = balanceSheet(c, journals, asAt);
+  assert.equal(bs.netAssets, bs.equity.total);
+  const retained = bs.equity.rows.find((r) => r.account.system === 'retained');
+  assert.equal(retained.amount, 50000); // prior-year sale, before 1 April
+  assert.equal(bs.equity.rows.find((r) => r.account.name === 'Current Year Earnings').amount, pl.netProfit);
+
+  // Balance sheet still balances at a date inside the prior year.
+  const early = balanceSheet(c, journals, '2026-03-15');
+  assert.equal(early.netAssets, early.equity.total);
+});
+
+test('aged receivables tie to the control account at any date', () => {
+  const c = busyCompany();
+  const journals = buildJournals(c), a = analyse(c);
+  for (const asAt of ['2026-02-20', '2026-05-10', '2026-06-15', '2026-06-30', '2026-12-31']) {
+    const ar = aged(c, a, 'sale', asAt);
+    assert.equal(ar.total, balances(journals, { to: asAt }).get(sysAccount(c, 'ar'))?.amount || 0, `AR at ${asAt}`);
+    const ap = aged(c, a, 'bill', asAt);
+    assert.equal(ap.total + (balances(journals, { to: asAt }).get(sysAccount(c, 'ap'))?.amount || 0), 0, `AP at ${asAt}`);
+  }
+  const r = aged(c, a, 'sale', '2026-06-30');
+  assert.deepEqual(r.buckets, [0, 20000 + 468000, 0, 0, 0]); // i1 30 days late, i2 20 days late
+  assert.equal(aged(c, a, 'sale', '2026-02-20').buckets[1], 55000);
+});
+
+test('account transactions and tax summary', () => {
+  const c = busyCompany();
+  const journals = buildJournals(c);
+  const t = accountTransactions(journals, 'bank-hkd', '2026-05-01', '2026-05-31');
+  assert.equal(t.opening, 55000 + 9000);
+  assert.equal(t.rows.length, 2);
+  assert.equal(t.closing, 64000 - 2000 + 13000);
+  const usd = accountTransactions(journals, 'bank-usd', null, null);
+  assert.equal(usd.closingF, 40000);
+
+  const tax = taxSummary(c, journals, '2026-04-01', '2026-06-30');
+  assert.equal(tax.rows.length, 1);
+  assert.deepEqual(tax.rows[0].sales, { net: 30000, tax: 3000 });
+  assert.deepEqual(tax.rows[0].purchases, { net: 8000, tax: 800 });
+  assert.equal(tax.payable, 2200);
+});
+
+test('csv: parse, dates, mapping, dedupe', () => {
+  const text = 'Date,Description,Debit,Credit,Balance\r\n01/05/2026,"ACME LTD, INV-1",,"1,300.00",5000\r\n02/05/2026,"Rent ""May""",2000.00,,3000\r\n\r\n';
+  const rows = parseCsv(text);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[1][1], 'ACME LTD, INV-1');
+  assert.equal(rows[2][1], 'Rent "May"');
+  const m = guessMapping(rows);
+  assert.equal(m.hasHeader, true);
+  assert.equal(m.debit, 2);
+  assert.equal(m.credit, 3);
+  const { lines, errors } = rowsToLines(rows, m, 'HKD');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(lines.map((l) => [l.date, l.amount]), [['2026-05-01', 130000], ['2026-05-02', -200000]]);
+
+  assert.equal(parseDate('31/12/2026', 'DMY'), '2026-12-31');
+  assert.equal(parseDate('12/31/26', 'MDY'), '2026-12-31');
+  assert.equal(parseDate('2026-12-31', 'DMY'), '2026-12-31');
+  assert.equal(parseDate('1 Dec 2026'), '2026-12-01');
+  assert.equal(parseDate('Dec 1, 2026'), '2026-12-01');
+  assert.equal(parseDate('31/02/2026', 'DMY'), null);
+  assert.equal(parseDate('rubbish'), null);
+
+  const twin = { date: '2026-05-03', amount: -500, description: 'Coffee', reference: '' };
+  const d = dedupe([lines[0], twin], [lines[0], lines[1], twin, twin]);
+  assert.equal(d.skipped, 2);
+  assert.equal(d.fresh.length, 2);
+
+  assert.deepEqual(parseCsv(toCsv([['a,b', 'c"d'], ['1', '2']])), [['a,b', 'c"d'], ['1', '2']]);
+  assert.deepEqual(parseCsv('a;b\n1;2'), [['a', 'b'], ['1', '2']]);
+});
+
+test('matching suggests open invoices and existing bank items', () => {
+  const c = busyCompany();
+  const a = analyse(c);
+  const line = { id: 'l1', bankAccountId: 'bank-hkd', date: '2026-06-02', amount: 20000, description: 'TRANSFER ACME LTD I1', reference: '' };
+  const s = suggest(c, a, line);
+  assert.equal(s[0].kind, 'invoice');
+  assert.equal(s[0].id, 'i1');
+  assert.equal(s[0].exact, true);
+
+  const paid = { id: 'l2', bankAccountId: 'bank-hkd', date: '2026-05-21', amount: 13000, description: 'ACME', reference: '' };
+  const s2 = suggest(c, a, paid);
+  assert.equal(s2[0].kind, 'item');
+  assert.equal(s2[0].id, 'p1');
+  c.bankLines.push({ ...paid, matches: [{ type: 'payment', id: 'p1' }] });
+  assert.ok(!suggest(c, a, { ...paid, id: 'l3' }).some((x) => x.kind === 'item'));
+
+  const out = suggest(c, a, { id: 'l4', bankAccountId: 'bank-hkd', date: '2026-05-25', amount: -8800, description: 'PAPER SUPPLIES', reference: '' });
+  assert.equal(out[0].id, 'b1');
+  assert.ok(!out.some((x) => x.kind === 'invoice' && x.inv.kind === 'sale'));
+});
+
+test('validation', () => {
+  const c = fixture();
+  assert.throws(() => validateJournal(c, { date: '2026-05-01', lines: [{ accountId: acc(c, '6100'), debit: 100 }, { accountId: acc(c, '2300'), credit: 90 }] }), /equal/);
+  c.settings.lockDate = '2026-03-31';
+  assert.throws(() => validateInvoice(c, invoice(c, { id: 'x', date: '2026-03-31' })), /locked/);
+  validateInvoice(c, invoice(c, { id: 'x', date: '2026-04-01' }));
+  assert.throws(() => validateInvoice(c, invoice(c, { id: 'x', contactId: null })), /contact/);
+  c.invoices.push(invoice(c, { id: 'i1' }));
+  const a = analyse(c);
+  assert.throws(() => validatePayment(c, a, { id: 'p', invoiceId: 'i1', date: '2026-05-02', bankAccountId: 'bank-hkd', amount: 10001, bankAmount: 10001, baseAmount: 10001 }), /more than/);
+  validatePayment(c, a, { id: 'p', invoiceId: 'i1', date: '2026-05-02', bankAccountId: 'bank-hkd', amount: 10000, bankAmount: 10000, baseAmount: 10000 });
+});
+
+test('schema: new company and migrate', () => {
+  const c = newCompany({ name: 'X' });
+  for (const k of ['ar', 'ap', 'tax', 'fx', 'retained']) assert.ok(sysAccount(c, k), k);
+  const copy = JSON.parse(JSON.stringify(c));
+  delete copy.transfers;
+  assert.deepEqual(migrate(copy).transfers, []);
+  assert.throws(() => migrate({ foo: 1 }), /Not a company file/);
+  assert.throws(() => migrate({ ...c, schemaVersion: 99 }), /newer/);
+});
+
+test('recurring invoices', () => {
+  assert.equal(stepDate('2026-01-31', 1, 'month', 31), '2026-02-28');
+  assert.equal(stepDate('2026-02-28', 1, 'month', 31), '2026-03-31');
+  assert.equal(stepDate('2026-11-15', 3, 'month', 15), '2027-02-15');
+  assert.equal(stepDate('2026-05-01', 2, 'week'), '2026-05-15');
+  assert.equal(stepDate('2024-02-29', 1, 'year', 29), '2025-02-28');
+  assert.equal(fillPlaceholders('Retainer [Month] [Year]', '2026-03-01'), 'Retainer March 2026');
+
+  const c = fixture();
+  assert.equal(takeNumber(c, false), 'INV-0001');
+  c.recurring.push({
+    id: 'r1', active: true, unit: 'month', every: 1, nextDate: '2026-01-31', anchorDay: 31, endDate: null, createAs: 'approved',
+    template: { kind: 'sale', contactId: 'cust', currency: 'HKD', rate: '1', taxMode: 'exclusive', dueDays: 14, reference: '',
+      lines: [{ description: 'Retainer [Month]', qty: '1', unitPrice: 2000000, accountId: acc(c, '4000'), taxRateId: null }] },
+  });
+  let n = 0;
+  const made = runRecurring(c, '2026-03-31', () => 'id' + ++n);
+  assert.equal(made, 3);
+  assert.deepEqual(c.invoices.map((i) => [i.number, i.date, i.dueDate, i.lines[0].description]), [
+    ['INV-0002', '2026-01-31', '2026-02-14', 'Retainer January'],
+    ['INV-0003', '2026-02-28', '2026-03-14', 'Retainer February'],
+    ['INV-0004', '2026-03-31', '2026-04-14', 'Retainer March'],
+  ]);
+  assert.equal(c.recurring[0].nextDate, '2026-04-30');
+  assert.equal(runRecurring(c, '2026-03-31', () => 'id' + ++n), 0); // running twice makes nothing new
+  assert.equal(bal(c, sysAccount(c, 'ar')), 6000000);
+
+  // End date stops the rule; locked periods produce drafts.
+  c.recurring[0].endDate = '2026-05-15';
+  c.settings.lockDate = '2026-04-30';
+  assert.equal(runRecurring(c, '2026-12-31', () => 'id' + ++n), 1);
+  assert.equal(c.invoices.at(-1).status, 'draft');
+  assert.equal(c.recurring[0].active, false);
+});

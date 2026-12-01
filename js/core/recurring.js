@@ -1,0 +1,56 @@
+import { addDays } from './reports.js';
+
+const pad = (n, w = 2) => String(n).padStart(w, '0');
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+// Next invoice or credit note number, and bump the counter.
+export function takeNumber(company, credit) {
+  const s = company.settings;
+  if (credit) return s.creditPrefix + pad(s.nextCreditNumber++, 4);
+  return s.invoicePrefix + pad(s.nextInvoiceNumber++, 4);
+}
+
+// unit: 'week' | 'month' | 'year'. anchorDay keeps "31st" rules on month end
+// after passing through a short month.
+export function stepDate(date, every, unit, anchorDay) {
+  if (unit === 'week') return addDays(date, 7 * every);
+  const y = +date.slice(0, 4), m = +date.slice(5, 7) - 1;
+  const total = y * 12 + m + every * (unit === 'year' ? 12 : 1);
+  const ny = Math.floor(total / 12), nm = total % 12;
+  const last = new Date(Date.UTC(ny, nm + 1, 0)).getUTCDate();
+  return `${ny}-${pad(nm + 1)}-${pad(Math.min(anchorDay || +date.slice(8, 10), last))}`;
+}
+
+// "[Month]" and "[Year]" in text become the invoice date's month and year.
+export function fillPlaceholders(text, date) {
+  return String(text || '').replace(/\[month\]/gi, MONTHS[+date.slice(5, 7) - 1]).replace(/\[year\]/gi, date.slice(0, 4));
+}
+
+const MAX_PER_RUN = 60;
+
+// Create every invoice that has fallen due up to `today`. There is no server,
+// so this runs when the company is opened. Safe to run again: each rule's
+// nextDate moves on as invoices are made. Returns how many were created.
+export function runRecurring(company, today, uid) {
+  let made = 0;
+  for (const r of company.recurring) {
+    let guard = 0;
+    while (r.active && r.nextDate <= today && guard++ < MAX_PER_RUN) {
+      if (r.endDate && r.nextDate > r.endDate) { r.active = false; break; }
+      const t = r.template, date = r.nextDate;
+      const locked = company.settings.lockDate && date <= company.settings.lockDate;
+      company.invoices.push({
+        id: uid(), kind: t.kind, credit: false, recurringId: r.id,
+        number: t.kind === 'sale' ? takeNumber(company, false) : '',
+        contactId: t.contactId, date, dueDate: addDays(date, t.dueDays ?? 0),
+        currency: t.currency, rate: t.rate, taxMode: t.taxMode, reference: fillPlaceholders(t.reference, date),
+        status: locked ? 'draft' : r.createAs,
+        lines: t.lines.map((l) => ({ ...l, description: fillPlaceholders(l.description, date) })),
+      });
+      made++;
+      r.nextDate = stepDate(date, r.every, r.unit, r.anchorDay);
+      if (r.endDate && r.nextDate > r.endDate) r.active = false;
+    }
+  }
+  return made;
+}
