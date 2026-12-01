@@ -1,4 +1,4 @@
-import { html, render, useStore, useRoute, go, fmt, fmtDate, base, contactName, bankAccounts, act, Toasts, Modal, Page } from './lib.js';
+import { html, render, useState, useStore, useRoute, go, fmt, fmtDate, base, contactName, bankAccounts, act, Toasts, Modal, Page } from './lib.js';
 import { init, state, closeCompany, resolveConflict, connectDrive, pushNow, sendInvoiceEmail, canSendMail, today } from '../store/store.js';
 import { balances, profitAndLoss, aged, fyStart } from '../core/reports.js';
 import { InvoiceList, InvoiceEditor, InvoicePrint, RepeatingList, RepeatingEditor, Badge } from './invoices.js';
@@ -6,6 +6,7 @@ import { BankList, BankAccount } from './bank.js';
 import { Contacts, Accounts, Journals, JournalEditor } from './lists.js';
 import { ReportIndex, Report } from './reports.js';
 import { Companies, Settings } from './companies.js';
+import { HelpPanel } from './assistant.js';
 
 const NAV = [
   ['dashboard', 'Dashboard'], ['sales', 'Invoices'], ['bills', 'Bills'], ['repeating', 'Repeating'], ['bank', 'Bank'],
@@ -91,19 +92,23 @@ function Screen({ route }) {
 function App() {
   const s = useStore();
   const route = useRoute();
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [chat, setChat] = useState([]);
   if (!s.ready) return html`<div class="loading">Loading…</div>`;
-  if (!s.company) return html`<div class="solo"><header class="solo-head"><span class="brand">Ledger</span><${DriveStatus} /></header><${Companies} /><${Toasts} /></div>`;
-  return html`<div class="shell">
+  if (!s.company) return html`<div class="solo"><header class="solo-head"><span class="brand">Zenith Accounts</span><${DriveStatus} /></header><${Companies} /><${Toasts} /></div>`;
+  return html`<div class="shell ${helpOpen ? 'with-help' : ''}">
     <nav class="side no-print">
-      <div class="brand">Ledger</div>
+      <div class="brand">Zenith Accounts</div>
       <button class="company" onClick=${() => { closeCompany(); go('companies'); }} title="Switch company">${s.company.name}<small>Switch company</small></button>
       <div class="nav">${NAV.map(([k, label]) => html`<a href=${`#/${k}`} class=${route[0] === k ? 'on' : ''}>${label}</a>`)}</div>
+      <button class="help-open ${helpOpen ? 'on' : ''}" onClick=${() => setHelpOpen(!helpOpen)} aria-expanded=${helpOpen}>Ask for help</button>
       <${DriveStatus} />
     </nav>
     <main><${Screen} route=${route} /></main>
+    ${helpOpen && html`<${HelpPanel} route=${route} chat=${chat} setChat=${setChat} onClose=${() => setHelpOpen(false)} />`}
     ${s.conflict && html`<${Modal} title="Two different copies" onClose=${() => {}}>
       <p>The copy in Google Drive was changed somewhere else (last saved ${fmtDate((s.conflict.remote.modifiedTime || '').slice(0, 10))}), and this device also has changes that were not uploaded.</p>
-      <p>Pick the one to keep. The other is replaced. Drive keeps older versions of the file for a while, and a daily copy sits in Ledger/backups.</p>
+      <p>Pick the one to keep. The other is replaced. Drive keeps older versions of the file for a while, and a daily copy sits in Zenith Accounts/backups.</p>
       <div class="modal-foot"><button onClick=${() => resolveConflict('remote')}>Use the Drive copy</button><button class="primary" onClick=${() => resolveConflict('local')}>Keep this device's copy</button></div>
     <//>`}
     <${Toasts} />

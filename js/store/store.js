@@ -8,6 +8,8 @@ import { runRecurring } from '../core/recurring.js';
 import { daysBetween } from '../core/reports.js';
 import { invoiceEmail, buildRawEmail, emailQueue } from '../core/email.js';
 import { getRate } from './rates.js';
+import { readBill } from './billreader.js';
+import { toDraftBill } from '../core/billparse.js';
 import { GOOGLE_CLIENT_ID } from '../config.js';
 
 export const state = {
@@ -235,6 +237,51 @@ async function sendQueuedMail() {
     try { await sendInvoiceEmail(d.inv.id); sent++; } catch (e) { setDrive(state.drive, `Email failed: ${e.message}`); break; }
   }
   return sent;
+}
+
+// ---- Bills from files ----
+
+// Read one uploaded bill and save it as a draft. Returns the new bill's id.
+export async function importBill(file, onStage) {
+  const company = state.company;
+  const { extraction, reader, note } = await readBill(file, company, onStage);
+  const { bill } = toDraftBill(company, extraction, { uid, today: today(), fileName: file.name, reader });
+  const warn = bill.readInfo.warnings;
+  if (note) warn.unshift(note);
+
+  const baseCur = company.settings.baseCurrency;
+  if (bill.currency !== baseCur) {
+    const r = await getRate(bill.currency, baseCur, bill.date).catch(() => null);
+    bill.rate = r?.rate || [...company.invoices].reverse().find((i) => i.currency === bill.currency)?.rate || '';
+    warn.push(r ? `Exchange rate filled in: ${r.note}.` : 'No exchange rate could be fetched. Type one in before approving.');
+  }
+
+  if (drive.isSignedIn()) {
+    try {
+      onStage?.('Saving the file to Google Drive…');
+      const f = await drive.uploadBinary(await sync.attachmentsFolder(), `${bill.date} ${file.name}`, file.type, file);
+      bill.attachments = [{ fileId: f.id, name: file.name, mime: file.type }];
+    } catch (e) {
+      warn.push(`The original file could not be saved to Google Drive (${e.message}). Keep your own copy.`);
+    }
+  } else {
+    warn.push('The original file was not kept, because Google Drive is not connected. Keep your own copy.');
+  }
+  await update((c) => { c.invoices.push(bill); });
+  return bill.id;
+}
+
+// Open a bill's original file from Drive in a new tab.
+export async function openAttachment(att) {
+  const tab = window.open('', '_blank'); // opened now, while the click still counts
+  try {
+    const blob = await drive.downloadBlob(att.fileId);
+    const url = URL.createObjectURL(new Blob([blob], { type: att.mime }));
+    if (tab) tab.location = url; else location.assign(url);
+  } catch (e) {
+    tab?.close();
+    throw new Error(drive.isSignedIn() ? `Could not open the file (${e.message}).` : 'Connect Google Drive to open the file.');
+  }
 }
 
 export { uid, today };

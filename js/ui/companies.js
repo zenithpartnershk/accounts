@@ -1,7 +1,8 @@
-import { html, useState, useEffect, useStore, go, fmtDate, base, act, download, Field, Page, Empty, CurrencySelect, CURRENCIES, shrinkImage } from './lib.js';
+import { html, useState, useEffect, useStore, go, fmtDate, base, act, toast, download, Field, Page, Empty, CurrencySelect, CURRENCIES, shrinkImage } from './lib.js';
 import { state, update, uid, openCompany, createCompany, importCompany, removeCompany, clientId, setClientId, connectDrive, disconnectDrive,
   listRemote, openRemote, mailEnabled, canSendMail } from '../store/store.js';
 import { DEFAULT_EMAIL } from '../core/email.js';
+import { claudeKey, setClaudeKey } from '../store/billreader.js';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const driveOn = (s) => ['idle', 'saving', 'saved', 'error', 'conflict'].includes(s.drive);
@@ -54,7 +55,7 @@ export function Companies() {
       <h3>Google Drive</h3>
       ${s.drive === 'off' && html`<p class="muted">Not set up. Paste a Google client ID in Settings (see docs/SETUP.md) to keep your books in Drive. Until then, data stays in this browser: use Export to back up.</p>`}
       ${s.drive === 'signed-out' && html`<p>Not connected. <button class="primary" onClick=${() => act(() => connectDrive())}>Connect Google Drive</button></p>`}
-      ${driveOn(s) && html`<p>Connected. Companies save to the <strong>Ledger</strong> folder in your Drive.</p>
+      ${driveOn(s) && html`<p>Connected. Companies save to the <strong>Zenith Accounts</strong> folder in your Drive.</p>
         ${onlyRemote.length > 0 && html`<table class="grid"><thead><tr><th>In Drive, not on this device</th><th>Changed</th><th></th></tr></thead>
           <tbody>${onlyRemote.map((r) => html`<tr key=${r.fileId}><td>${r.name}</td><td>${fmtDate((r.modifiedTime || '').slice(0, 10))}</td>
             <td class="row-actions"><button class="primary" onClick=${() => act(async () => { await openRemote(r.fileId); go('dashboard'); })}>Open</button></td></tr>`)}</tbody></table>`}`}
@@ -74,6 +75,7 @@ export function Settings() {
   const c = s.company;
   const [f, setF] = useState(() => structuredClone({ name: c.name, logo: null, paymentProfiles: [], ...c.settings, email: { ...DEFAULT_EMAIL, bccSelf: '', ...(c.settings.email || {}) } }));
   const [cid, setCid] = useState(clientId());
+  const [akey, setAkey] = useState(claudeKey());
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const setProfile = (i, patch) => setF({ ...f, paymentProfiles: f.paymentProfiles.map((p, k) => (k === i ? { ...p, ...patch } : p)) });
   const setRate = (i, patch) => setF({ ...f, taxRates: f.taxRates.map((t, k) => (k === i ? { ...t, ...patch } : t)) });
@@ -164,6 +166,17 @@ export function Settings() {
         ${mailOn && html`<button onClick=${() => act(() => connectDrive({ gmail: false }))}>Turn email off</button>`}
         ${driveOn(s) && html`<button onClick=${disconnectDrive}>Disconnect</button>`}
       </div>
+    </div>
+
+    <div class="card"><h3>Reading uploaded bills</h3>
+      <p class="muted">Bills you upload are read on this device by default: free and private, but weak on photos and scans, and it only reads the total, not each line.
+        With an Anthropic API key, Claude reads them instead: each bill file is sent to Anthropic together with your account names, tax rates and supplier names. Cost is about a cent or two per bill, charged to your Anthropic account.</p>
+      <div class="form-grid">
+        <${Field} label="Anthropic API key (this browser only)" class="wide" hint="Kept in this browser. Never saved to the company file, Google Drive or anywhere else. Clear the box to remove it.">
+          <input type="password" autocomplete="off" value=${akey} placeholder="sk-ant-…" onInput=${(e) => setAkey(e.target.value)}
+            onBlur=${() => { if (akey.trim() !== claudeKey()) { setClaudeKey(akey); toast(akey.trim() ? 'Key saved in this browser' : 'Key removed'); } }} /><//>
+      </div>
+      <p>Reader in use: <strong>${claudeKey() ? 'Claude' : 'on this device'}</strong></p>
     </div>
 
     <div class="card"><h3>Backup</h3>

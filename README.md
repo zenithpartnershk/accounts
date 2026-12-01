@@ -1,14 +1,17 @@
-# Ledger
+# Zenith Accounts
 
-A small accounting app that runs in the browser. No server, no build step. Your books are one JSON file per company, kept in the browser and (if you connect it) in your own Google Drive.
+A small accounting app that runs in the browser. No server, no build step. Your books are one JSON file per company, kept in the browser and (if you connect it) in your own Google Drive. The look follows the Zenith Modernist design system.
 
 ## What it does
 
 - Many companies, each with its own home currency, financial year and tax rates
 - Invoices, bills and credit notes, with part payments and print-to-PDF
 - Repeating invoices for retainers, with optional email through your Gmail
+- Company logo and a payment details box on invoices, with saved payment details per currency
+- Upload a bill (PDF or photo) and have it read into a draft bill, by Claude or on the device
+- A help panel that answers questions about using the app
 - Bank accounts in any currency, CSV statement import, reconcile screen
-- Multi-currency with realised exchange gain or loss on payment
+- Multi-currency with daily exchange rates filled in for you, and realised exchange gain or loss on payment
 - Double-entry ledger, manual journals, lock date
 - Reports: profit and loss, balance sheet, trial balance, aged receivables and payables, account transactions, tax summary (CSV export and print)
 - Google Drive save with a daily backup copy, plus manual export and import
@@ -40,21 +43,36 @@ The first runs the accounting, sync and email logic in Node. The second drives t
 ## Things to know
 
 - **No server means no background work.** Repeating invoices are created, and their emails sent, when you open the company on or after the due date. Nothing happens while the app is closed.
-- **Exchange rates are typed in by hand.** The app does not fetch rates.
+- **Exchange rates are daily reference rates** (European Central Bank, with a second source for currencies it lacks). They are not your bank's rate; you can type over any rate.
+- **Bill reading is a first draft, never a posting.** Every bill read from a file is a draft with a list of things to check. The on-device reader only gets the supplier, number, dates and total, and struggles with photos. Claude reads every line but still needs your eye.
 - **Foreign bank accounts are not revalued automatically.** Post a manual journal to the bank account to revalue it.
 - **One person at a time.** If two devices change the same company before syncing, the app asks which copy to keep. It does not merge.
-- **Not in this version:** bank feeds, payroll, inventory, fixed-asset depreciation, quotes, purchase orders, tax filing, PDF attachments on email (the invoice is the email body).
+- **Not in this version:** bank feeds, payroll, inventory, fixed-asset depreciation, quotes, purchase orders, tax filing, PDF attachments on email (the invoice is the email body), dashboard charts.
 
 ## Layout
 
 ```
 index.html        page shell
 css/app.css       styles, including print
-vendor/           Preact + htm (one file, no CDN)
-js/core/          accounting rules, no browser code: money, tax, posting, reports, csv, matching, recurring, email
-js/store/         data: schema, IndexedDB, Drive calls, sync rules, app state
+vendor/           Preact + htm, Inter font, pdf.js, Tesseract.js (OCR), Anthropic SDK bundle. No CDN.
+js/core/          accounting rules, no browser code: money, tax, posting, reports, csv, matching, recurring, email, billparse, guide
+js/store/         data: schema, IndexedDB, Drive calls, sync rules, rates, bill reader, helper, app state
 js/ui/            screens
 tests/            unit tests and the browser smoke run
 ```
 
 Journals are never stored for invoices, payments or bank items. `js/core/posting.js` rebuilds them from the documents each time, so the ledger cannot disagree with the documents.
+
+## What leaves your browser
+
+| When | What is sent | Where |
+|---|---|---|
+| Drive connected | The company file, and bill files you upload | Your own Google Drive |
+| You email an invoice | That invoice | Gmail, sent as you |
+| A foreign currency is used | Currency codes and a date | The exchange rate services |
+| You upload a bill with an Anthropic key saved | The bill file, your account names, tax rate names and supplier names | Anthropic |
+| You ask the help panel | Your question, the page you are on, and the app's own guide. Nothing from your books | Anthropic |
+
+Without a Google client ID and without an Anthropic key, nothing but exchange rate lookups leaves the browser.
+
+The Anthropic key and the Google client ID are stored in the browser's local storage on that device. They are never written to the company file or to this repository.

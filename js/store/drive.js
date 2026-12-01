@@ -130,3 +130,14 @@ export const sendMail = (raw) =>
   json('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ raw }),
   });
+
+// A binary file (a bill PDF or photo) into a Drive folder.
+export function uploadBinary(folderId, name, mime, blob) {
+  const b = 'ledger' + Math.random().toString(36).slice(2);
+  const head = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name, parents: [folderId], mimeType: mime })}\r\n--${b}\r\nContent-Type: ${mime}\r\n\r\n`;
+  return json(`${UPLOAD}/files?uploadType=multipart&fields=id,name`, {
+    method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body: new Blob([head, blob, `\r\n--${b}--`]),
+  });
+}
+
+export const downloadBlob = async (fileId) => (await call(`${API}/files/${fileId}?alt=media`)).blob();

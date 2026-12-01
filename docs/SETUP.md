@@ -1,6 +1,6 @@
 # Setup
 
-Two things to set up once: somewhere to host the app, and a Google client ID so it can save to your Drive (and send email, if you want that).
+Set up once: somewhere to host the app, and a Google client ID so it can save to your Drive (and send email, if you want that). An Anthropic key is optional.
 
 ## 1. Host the app
 
@@ -45,7 +45,7 @@ A client ID is public, not a secret. There is no client secret anywhere in this 
 
 - While the consent screen is in **Testing**, Google shows an "unverified app" notice at sign-in. That is expected for a personal app; continue past it. Only the test users you listed can sign in.
 - Google sign-in in the browser lasts about an hour. After that, or after a page reload, click **Drive not connected: connect** in the corner. Changes made meanwhile are kept on the device and uploaded once you reconnect.
-- Files live in a Drive folder called **Ledger**, one `.json` per company. **Ledger/backups** gets one dated copy per company per day that you make changes. Delete old ones whenever you like.
+- Files live in a Drive folder called **Zenith Accounts**, one `.json` per company. **Zenith Accounts/backups** gets one dated copy per company per day that you make changes. Delete old ones whenever you like.
 - Do not edit the JSON files by hand in Drive.
 
 ## 3. Email invoices (optional)
@@ -58,6 +58,22 @@ A client ID is public, not a secret. There is no client secret anywhere in this 
 You can then press **Email** on any approved invoice. For a retainer, open **Repeating**, set the invoice to be created as **Approved**, and tick **Email each invoice**.
 
 Automatic email goes out when the app is open and connected to Google, on or after the invoice date. Invoices that are more than seven days old by then are held, and the dashboard asks you before sending them. Mail is sent from your own Gmail address, and a copy lands in your Sent folder.
+
+## 4. Anthropic API key (optional)
+
+Needed for two things: Claude reading uploaded bills, and the help panel. Without it, bills are read on the device (weaker) and the help panel is off.
+
+1. Go to https://console.anthropic.com, sign in, and add a payment method.
+2. Create an API key. Set a low monthly spend limit on it; this app needs very little.
+3. In the app: **Settings → Reading uploaded bills**, paste the key.
+
+The key is stored in that browser only. Anyone who can use that browser profile can use the key, so do not save it on a shared computer. To remove it, clear the box.
+
+Cost is charged to your Anthropic account: roughly a cent or two per bill read, and less than a cent per help question.
+
+## 5. Exchange rates
+
+Nothing to set up. Rates come from free public services and are saved in the browser per day. If the note under a rate says none was found, type the rate in.
 
 ## Moving to a new device
 

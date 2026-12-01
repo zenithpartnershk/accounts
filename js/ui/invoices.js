@@ -1,6 +1,7 @@
 import { html, useState, useStore, go, fmt, fmtDate, base, contactName, bankAccounts, act, toast, Money, Field, Modal, Empty, Page,
   AccountSelect, ContactSelect, TaxSelect, CurrencySelect, unlinkBankItem, useLiveRate } from './lib.js';
-import { update, uid, today, sendInvoiceEmail, canSendMail } from '../store/store.js';
+import { update, uid, today, sendInvoiceEmail, canSendMail, importBill, openAttachment } from '../store/store.js';
+import { ACCEPT, claudeKey } from '../store/billreader.js';
 import { docTotals, lineEntered } from '../core/tax.js';
 import { convert, impliedRate } from '../core/money.js';
 import { bankCurrency } from '../core/accounts.js';
@@ -25,7 +26,21 @@ export function InvoiceList({ kind }) {
   const w = WORDS[kind];
   const [tab, setTab] = useState('all');
   const [q, setQ] = useState('');
+  const [busy, setBusy] = useState('');
   const now = today();
+  // Read each chosen file into a draft bill. One bad file does not stop the rest.
+  const upload = async (files) => {
+    const made = [];
+    for (let i = 0; i < files.length; i++) {
+      const tag = files.length > 1 ? `${i + 1} of ${files.length}: ` : '';
+      setBusy(`${tag}Reading ${files[i].name}…`);
+      const id = await act(() => importBill(files[i], (stage) => setBusy(tag + stage)));
+      if (id) made.push(id);
+    }
+    setBusy('');
+    if (made.length === 1 && files.length === 1) go(`bills/${made[0]}`);
+    else if (made.length) toast(`${made.length} draft bill${made.length === 1 ? '' : 's'} created. Open each one to check it.`);
+  };
   const all = [...s.analysis.docs.values()].filter((d) => d.inv.kind === kind);
   const tests = {
     all: () => true,
@@ -40,6 +55,9 @@ export function InvoiceList({ kind }) {
     .sort((a, b) => (a.inv.date < b.inv.date ? 1 : a.inv.date > b.inv.date ? -1 : (b.inv.number || '').localeCompare(a.inv.number || '')));
 
   return html`<${Page} title=${w.many} actions=${html`
+      ${kind === 'bill' && html`<label class="button ${busy ? 'disabled' : ''}" title=${claudeKey() ? 'Read by Claude' : 'Read on this device. Add an Anthropic key in Settings for better results.'}>
+        ${busy || 'Upload bill'}<input type="file" hidden multiple accept=${ACCEPT} disabled=${!!busy}
+          onChange=${(e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) upload(f); }} /></label>`}
       <button onClick=${() => go(`${w.path}/newcredit`)}>New ${w.credit.toLowerCase()}</button>
       <button class="primary" onClick=${() => go(`${w.path}/new`)}>New ${w.one.toLowerCase()}</button>`}>
     <div class="toolbar">
@@ -146,6 +164,7 @@ export function InvoiceEditor({ kind, id }) {
   const save = (status, then) => act(async () => {
     const next = { ...doc, status, lines: doc.lines.filter((l) => l.description || l.unitPrice || l.accountId) };
     if (!next.lines.length) next.lines = doc.lines;
+    if (status === 'approved') delete next.readInfo; // the check is done once it is approved
     await update((co) => {
       const i = co.invoices.findIndex((x) => x.id === next.id);
       if (i >= 0) checkLock(co, co.invoices[i].date);
@@ -158,6 +177,12 @@ export function InvoiceEditor({ kind, id }) {
     toast(status === 'approved' ? 'Approved' : 'Saved');
     if (then) then(next); else if (isNew) go(`${w.path}/${next.id}`);
   });
+
+  const addReadContact = () => act(async () => {
+    const id = uid();
+    await update((co) => { co.contacts.push({ id, name: doc.readInfo.newContactName, email: '', address: '' }); });
+    setDoc((dd) => ({ ...dd, contactId: id }));
+  }, 'Contact added');
 
   const remove = () => confirm('Delete this draft?') && act(async () => {
     await update((co) => { co.invoices = co.invoices.filter((x) => x.id !== doc.id); });
@@ -199,6 +224,13 @@ export function InvoiceEditor({ kind, id }) {
       ${!isNew && doc.status === 'draft' && html`<button class="danger" onClick=${remove}>Delete</button>`}
       ${!readOnly && doc.status === 'draft' && html`<button onClick=${() => save('draft')}>Save draft</button>`}
       ${!readOnly && html`<button class="primary" onClick=${() => save('approved')}>${doc.status === 'approved' ? 'Save' : 'Approve'}</button>`}`}>
+    ${doc.readInfo && doc.status === 'draft' && html`<div class="banner read">
+      <div><strong>Read from ${doc.readInfo.fileName || 'a file'} ${doc.readInfo.reader === 'claude' ? 'by Claude' : 'on this device'}. Check every field against the bill before approving.</strong>
+        ${doc.readInfo.warnings.length > 0 && html`<ul>${doc.readInfo.warnings.map((x, i) => html`<li key=${i}>${x}</li>`)}</ul>`}
+        ${doc.readInfo.newContactName && !doc.contactId && html`<p>Supplier on the bill: <strong>${doc.readInfo.newContactName}</strong>, not in your contacts.
+          <button onClick=${addReadContact}>Add as a contact</button></p>`}</div>
+    </div>`}
+    ${doc.attachments?.length > 0 && html`<p class="attached">Original file: ${doc.attachments.map((a) => html`<button key=${a.fileId} onClick=${() => act(() => openAttachment(a))}>${a.name}</button>`)}</p>`}
     <div class="card form-grid">
       <${Field} label=${kind === 'sale' ? 'To' : 'From'}><${ContactSelect} value=${doc.contactId} disabled=${readOnly} onChange=${(v) => setDoc({ ...doc, contactId: v })} /><//>
       <${Field} label="Date"><input type="date" value=${doc.date} disabled=${readOnly} onInput=${(e) => setDoc({ ...doc, date: e.target.value })} /><//>

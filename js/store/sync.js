@@ -5,7 +5,7 @@
 //  revision – the Drive revision our local copy was last equal to.
 //  dirty    – local changes not yet uploaded.
 
-const ROOT = 'Ledger';
+const ROOT = 'Zenith Accounts';
 const BACKUPS = 'backups';
 const fileName = (c) => `${c.name.replace(/[\\/:*?"<>|]/g, '-')}.json`;
 
@@ -13,6 +13,8 @@ export function createSync({ drive, meta, today }) {
   let rootId, backupsId;
   const root = async () => (rootId ||= await drive.ensureFolder(ROOT));
   const backups = async () => (backupsId ||= await drive.ensureFolder(BACKUPS, await root()));
+  let attachId;
+  const attachmentsFolder = async () => (attachId ||= await drive.ensureFolder('attachments', await root()));
   const key = (id) => 'sync:' + id;
   const getState = async (id) => (await meta.get(key(id))) || { fileId: null, revision: null, dirty: true, lastSnapshot: null };
   const setState = (id, s) => meta.set(key(id), s);
@@ -85,5 +87,5 @@ export function createSync({ drive, meta, today }) {
     return doc;
   }
 
-  return { markDirty, push, pull, listRemote, fetchRemote, getState };
+  return { markDirty, push, pull, listRemote, fetchRemote, getState, attachmentsFolder };
 }

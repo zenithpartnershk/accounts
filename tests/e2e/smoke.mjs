@@ -12,13 +12,29 @@ const server = createServer(async (req, res) => {
   try {
     const path = normalize(decodeURIComponent(req.url.split('?')[0])).replace(/^(\.\.[/\\])+/, '');
     const file = join(root, path === '/' ? 'index.html' : path);
+    const body = await readFile(file);
     res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' });
-    res.end(await readFile(file));
+    res.end(body);
   } catch { res.writeHead(404); res.end(); }
 });
 await new Promise((r) => server.listen(0, r));
 const url = `http://localhost:${server.address().port}/`;
 const shots = process.env.SHOTS;
+
+// A one-page PDF with real text, built by hand so the test needs no PDF library.
+function makePdf(lines) {
+  const esc = (t) => t.replace(/[\\()]/g, (c) => '\\' + c);
+  const stream = 'BT /F1 12 Tf 50 780 Td 16 TL ' + lines.map((l) => `(${esc(l)}) Tj T*`).join(' ') + ' ET';
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let out = '%PDF-1.4\n';
+  const at = objs.map((o, i) => { const pos = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return pos; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + at.map((p) => String(p).padStart(10, '0') + ' 00000 n \n').join('');
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(out, 'latin1');
+}
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -178,6 +194,123 @@ try {
   await page.locator('.r-grand').waitFor();
   await page.goto(url + '#/reports/receivables');
   assert.match(await page.locator('.report-table').innerText(), /Acme Ltd\s+5,000\.00/);
+
+  // upload a bill (PDF with a text layer), read on this device into a draft
+  const billLines = ['ACME CLOUD LIMITED', 'Tax Invoice', 'Invoice No: AC-20417', 'Invoice Date: 14/11/2026', 'Due Date: 14/12/2026',
+    'Hosting subscription November        HKD 1,200.00', 'Total Due       HKD 1,200.00'];
+  await page.goto(url + '#/bills');
+  await page.locator('label.button input[type=file]').setInputFiles({ name: 'acme.pdf', mimeType: 'application/pdf', buffer: makePdf(billLines) });
+  await page.getByRole('heading', { name: /Bill AC-20417/ }).waitFor();
+  await page.getByText('Read from acme.pdf on this device').waitFor();
+  assert.equal(await field('Date').inputValue(), '2026-11-14');
+  assert.equal(await field('Due date').inputValue(), '2026-12-14');
+  assert.equal(await page.locator('.lines-table tbody tr').first().locator('input.num').nth(1).inputValue(), '1200.00');
+  assert.match(await page.locator('.lines-table tbody tr select').first().evaluate((el) => el.selectedOptions[0].textContent), /6350 Software/);
+  await page.getByText('original file was not kept').waitFor();
+  await shot('bill-read');
+  await page.getByRole('button', { name: 'Add as a contact' }).click();
+  await page.getByText('Contact added').waitFor();
+  assert.equal(await field('From').evaluate((el) => el.selectedOptions[0].textContent), 'ACME CLOUD LIMITED');
+  await page.getByRole('button', { name: 'Approve' }).click();
+  await page.getByText('Awaiting payment').first().waitFor();
+  await page.locator('.banner.read').waitFor({ state: 'detached' });
+
+  // a photo of the same bill goes through OCR, and is flagged as a likely duplicate
+  const shotPage = await browser.newPage({ viewport: { width: 900, height: 520 } });
+  await shotPage.setContent(`<body style="font:22px Arial;padding:30px;background:#fff;color:#000">${billLines.map((l) => `<div style="white-space:pre">${l}</div>`).join('')}</body>`);
+  const photo = await shotPage.screenshot({ type: 'png' });
+  await shotPage.close();
+  await page.goto(url + '#/bills');
+  await page.locator('label.button input[type=file]').setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: photo });
+  await page.getByText('Read from photo.png on this device').waitFor({ timeout: 90000 });
+  assert.equal(await field('Their invoice number').inputValue(), 'AC-20417');
+  assert.equal(await page.locator('.lines-table tbody tr').first().locator('input.num').nth(1).inputValue(), '1200.00');
+  await page.getByText(/looks like a bill you already have \(AC-20417/).waitFor();
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('heading', { name: 'Bills', exact: true }).waitFor();
+
+  // with an API key saved, the bill goes to Claude (a stand-in here) and comes back itemised
+  const claudeCalls = [];
+  await page.route('https://api.anthropic.com/**', async (route) => {
+    const req = route.request();
+    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    claudeCalls.push({ url: req.url(), headers: await req.allHeaders(), body: req.postDataJSON() });
+    const extraction = { supplierName: 'ACME CLOUD LIMITED', billNumber: 'AC-20555', date: '2026-11-28', dueDate: '2026-12-28', currency: 'USD', taxMode: 'none',
+      lines: [{ description: 'Hosting', quantity: '1', unitPrice: '80.00', accountCode: '6350', taxRateName: '' }, { description: 'Support hours', quantity: '2', unitPrice: '35.00', accountCode: '6100', taxRateName: '' }],
+      total: '150.00', tax: '', unsure: [], notes: '' };
+    return route.fulfill({ contentType: 'application/json', headers: cors, body: JSON.stringify({ id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5',
+      content: [{ type: 'text', text: JSON.stringify(extraction) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } }) });
+  });
+  await page.goto(url + '#/settings');
+  await field('Anthropic API key').fill('sk-ant-test-key');
+  await field('Anthropic API key').blur();
+  await page.getByText('Key saved in this browser').waitFor();
+  await page.goto(url + '#/bills');
+  await page.locator('label.button input[type=file]').setInputFiles({ name: 'acme2.pdf', mimeType: 'application/pdf', buffer: makePdf(billLines) });
+  await page.getByText('Read from acme2.pdf by Claude').waitFor();
+  assert.equal(claudeCalls.length, 1);
+  const sent = claudeCalls[0];
+  assert.ok(sent.url.includes('/v1/messages'));
+  assert.equal(sent.body.model, 'claude-opus-5-5');
+  assert.equal(sent.body.fallbacks, 'default');
+  assert.match(sent.headers['anthropic-beta'], /server-side-fallback-2026-07-01/);
+  assert.equal(sent.headers.authorization, 'Bearer sk-ant-test-key'); // this SDK version sends the key as a bearer token
+  assert.equal(sent.body.messages[0].content[0].type, 'document');
+  assert.equal(sent.body.messages[0].content[0].source.media_type, 'application/pdf');
+  assert.ok(sent.body.messages[0].content[1].text.includes('6350 Software and Subscriptions'));
+  assert.equal(sent.body.output_config.format.type, 'json_schema');
+  assert.equal(await field('From').evaluate((el) => el.selectedOptions[0].textContent), 'ACME CLOUD LIMITED'); // matched the contact added earlier
+  assert.equal(await field('Currency').inputValue(), 'USD');
+  assert.equal(await field('Rate').inputValue(), '7.8');
+  assert.equal(await page.locator('.lines-table tbody tr').count(), 2);
+  assert.match(await page.locator('.lines-table tbody tr').nth(1).locator('select').first().evaluate((el) => el.selectedOptions[0].textContent), /6100 Professional Fees/);
+  assert.match(await page.locator('.totals .grand').innerText(), /150\.00/);
+  assert.equal(await page.getByText(/add up to/).count(), 0);
+  await shot('bill-claude');
+  // the key lives in this browser only, never in the company file
+  const saved = await page.evaluate(() => new Promise((res) => { const r = indexedDB.open('ledger'); r.onsuccess = () => { const q = r.result.transaction('companies').objectStore('companies').getAll(); q.onsuccess = () => res(JSON.stringify(q.result)); }; }));
+  assert.ok(!saved.includes('sk-ant-test-key'));
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('heading', { name: 'Bills', exact: true }).waitFor();
+
+  // help panel: question goes out with the guide and the page name, books stay behind, answer streams back
+  await page.unroute('https://api.anthropic.com/**');
+  const helpCalls = [];
+  await page.route('https://api.anthropic.com/**', async (route) => {
+    const req = route.request();
+    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    helpCalls.push(req.postDataJSON());
+    const ev = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+    const body = ev('message_start', { message: { id: 'msg_2', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 } } })
+      + ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
+      + ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '1. Open Repeating.\n' } })
+      + ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '2. Press New repeating invoice.' } })
+      + ev('content_block_stop', { index: 0 })
+      + ev('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 12 } })
+      + ev('message_stop', {});
+    return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'text/event-stream' }, body });
+  });
+  await page.goto(url + '#/bills');
+  await page.getByRole('button', { name: 'Ask for help' }).click();
+  await page.getByRole('button', { name: 'How do I set up a monthly retainer invoice?' }).click();
+  await page.locator('.msg.assistant .said', { hasText: '2. Press New repeating invoice.' }).waitFor();
+  assert.equal(await page.locator('.msg.assistant .said').innerText(), '1. Open Repeating.\n2. Press New repeating invoice.');
+  const h = helpCalls[0];
+  assert.equal(h.model, 'claude-opus-5-5');
+  assert.equal(h.stream, true);
+  assert.ok(h.system[0].text.includes('ZENITH ACCOUNTS: HOW THE APP WORKS'));
+  assert.deepEqual(h.system[0].cache_control, { type: 'ephemeral' });
+  assert.equal(h.messages.at(-1).content, 'How do I set up a monthly retainer invoice?\n\n(I am on the Bills page.)');
+  const wire = JSON.stringify(h);
+  for (const secret of ['Acme Ltd', 'INV-0001', 'HSBC', 'Test Co']) assert.ok(!wire.includes(secret), `books leaked: ${secret}`);
+  await page.getByLabel('Your question').fill('And then?');
+  await page.getByLabel('Your question').press('Enter');
+  await page.waitForFunction(() => document.querySelectorAll('.msg.assistant').length === 2 && !document.querySelector('.help-ask button').textContent.includes('Answering'));
+  assert.deepEqual(helpCalls[1].messages.map((m) => m.role), ['user', 'assistant', 'user']);
+  await shot('help');
+  await page.getByRole('button', { name: 'Close help' }).click();
 
   // other screens render
   for (const p of ['dashboard', 'bills', 'contacts', 'accounts', 'journals', 'journals/new', 'settings', 'reports', 'reports/tax', 'reports/account', 'reports/payables']) {
