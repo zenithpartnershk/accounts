@@ -23,10 +23,10 @@ About ten minutes, in the Google account whose Drive you want to use.
 
 1. Go to https://console.cloud.google.com and create a project (any name).
 2. **APIs & Services → Library**: enable **Google Drive API**. Enable **Gmail API** too if you want to email invoices.
-3. **APIs & Services → OAuth consent screen**: choose **External**, fill in the app name and your email. Leave it in **Testing** and add your own Google address under **Test users**.
-4. On the scopes step add `.../auth/drive.file`. For email also add `.../auth/gmail.send`.
-5. **APIs & Services → Credentials → Create credentials → OAuth client ID**. Type: **Web application**.
-6. Under **Authorised JavaScript origins** add your app address from step 1 (no trailing slash), and `http://localhost:8080` if you also run it locally.
+3. **APIs & Services → OAuth consent screen**. It opens a page titled **Google Auth Platform** (search for that name if you cannot find it). Press **Get started**: give an app name and your email, under **Audience** choose **External**, give a contact email, agree, **Create**.
+4. Left menu **Audience**: leave the status at **Testing** and add your own Google address under **Test users**. In a Google Workspace account **Internal** also works, if you sign in to the app with an address in that Workspace; there are then no test users to add.
+5. Left menu **Data access → Add or remove scopes**: tick `.../auth/drive.file`. For email also tick `.../auth/gmail.send`.
+6. Left menu **Clients → Create client**. Type: **Web application**. Under **Authorised JavaScript origins** add your app address from step 1 (no trailing slash), and `http://localhost:8080` if you also run it locally.
 7. Copy the **Client ID** (ends in `.apps.googleusercontent.com`).
 
 Then either:
