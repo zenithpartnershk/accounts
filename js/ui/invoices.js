@@ -1,4 +1,4 @@
-import { html, useState, useEffect, useStore, go, fmt, fmtDate, base, contactName, bankAccounts, act, toast, Money, Field, Modal, Empty, Page,
+import { html, useState, useEffect, useRef, useStore, go, fmt, fmtDate, base, contactName, bankAccounts, act, ask, toast, Money, Field, Modal, Empty, Page, RowOpen, Menu, useDirty, saved,
   AccountSelect, ContactSelect, TaxSelect, CurrencySelect, unlinkBankItem, useLiveRate } from './lib.js';
 import { update, uid, today, sendInvoiceEmail, canSendMail, importBill, openAttachment, housekeeping } from '../store/store.js';
 import { getRate } from '../store/rates.js';
@@ -69,12 +69,14 @@ export function InvoiceList({ kind }) {
     ${rows.length ? html`<table class="grid click">
       <thead><tr><th>Number</th><th>${kind === 'sale' ? 'To' : 'From'}</th><th>Date</th><th>Due</th><th class="num">Total</th><th class="num">Owing</th><th>Status</th></tr></thead>
       <tbody>${rows.map((d) => html`<tr key=${d.inv.id} onClick=${() => go(`${w.path}/${d.inv.id}`)}>
-        <td>${d.inv.number || html`<span class="muted">(none)</span>`}${d.inv.credit ? html` <span class="tag">credit</span>` : ''}${d.inv.recurringId ? html` <span class="tag">repeat</span>` : ''}</td>
+        <td><${RowOpen} href=${`#/${w.path}/${d.inv.id}`}>${d.inv.number || '(no number)'}<//>${d.inv.credit ? html` <span class="tag">credit</span>` : ''}${d.inv.recurringId ? html` <span class="tag">repeat</span>` : ''}</td>
         <td>${contactName(d.inv.contactId)}</td><td>${fmtDate(d.inv.date)}</td><td>${d.inv.credit ? '' : fmtDate(d.inv.dueDate)}</td>
         <td class="num">${fmt(d.totals.total, d.inv.currency)} <small>${d.inv.currency}</small></td>
         <td class="num">${d.inv.status === 'approved' ? fmt(d.outstanding, d.inv.currency) : ''}</td>
         <td><${Badge} d=${d} /></td></tr>`)}</tbody>
-    </table>` : html`<${Empty}>Nothing here yet.<//>`}
+    </table>` : html`<${Empty}>${all.length ? 'Nothing matches this filter or search.' : kind === 'sale'
+      ? html`<p>No invoices yet. An invoice records what a customer owes you.</p><button class="primary" onClick=${() => go('sales/new')}>New invoice</button>`
+      : html`<p>No bills yet. A bill records what you owe a supplier. Upload one to have it read for you, or type it in.</p><button class="primary" onClick=${() => go('bills/new')}>New bill</button>`}<//>`}
   <//>`;
 }
 
@@ -85,17 +87,17 @@ export function LinesEditor({ doc, set, currency, readOnly }) {
   const totals = docTotals(doc, s.company.settings.taxRates);
   const setLine = (i, patch) => set({ ...doc, lines: doc.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) });
   const taxed = (doc.taxMode || 'exclusive') !== 'none';
-  return html`<div class="lines">
+  return html`<div class="lines" data-field="lines">
     <table class="grid lines-table">
       <thead><tr><th>Description</th><th class="num w-qty">Qty</th><th class="num w-price">Unit price</th><th class="w-acct">Account</th>${taxed && html`<th class="w-tax">Tax</th>`}<th class="num w-amt">Amount</th><th class="w-x"></th></tr></thead>
       <tbody>${doc.lines.map((l, i) => html`<tr key=${i}>
-        <td><input value=${l.description} disabled=${readOnly} onInput=${(e) => setLine(i, { description: e.target.value })} placeholder="Description" /></td>
-        <td><input class="num" inputmode="decimal" value=${l.qty} disabled=${readOnly} onInput=${(e) => setLine(i, { qty: e.target.value })} /></td>
-        <td><${Money} value=${l.unitPrice} currency=${currency} disabled=${readOnly} blankZero onChange=${(v) => setLine(i, { unitPrice: v })} /></td>
-        <td><${AccountSelect} value=${l.accountId} disabled=${readOnly} onChange=${(v) => setLine(i, { accountId: v })} /></td>
-        ${taxed && html`<td><${TaxSelect} value=${l.taxRateId} disabled=${readOnly} onChange=${(v) => setLine(i, { taxRateId: v })} /></td>`}
+        <td><input value=${l.description} disabled=${readOnly} aria-label=${`Line ${i + 1} description`} onInput=${(e) => setLine(i, { description: e.target.value })} placeholder="Description" /></td>
+        <td><input class="num" inputmode="decimal" value=${l.qty} disabled=${readOnly} aria-label=${`Line ${i + 1} quantity`} onInput=${(e) => setLine(i, { qty: e.target.value })} /></td>
+        <td><${Money} value=${l.unitPrice} currency=${currency} disabled=${readOnly} blankZero aria-label=${`Line ${i + 1} unit price`} onChange=${(v) => setLine(i, { unitPrice: v })} /></td>
+        <td><${AccountSelect} value=${l.accountId} disabled=${readOnly} aria-label=${`Line ${i + 1} account`} onChange=${(v) => setLine(i, { accountId: v })} /></td>
+        ${taxed && html`<td><${TaxSelect} value=${l.taxRateId} disabled=${readOnly} aria-label=${`Line ${i + 1} tax rate`} onChange=${(v) => setLine(i, { taxRateId: v })} /></td>`}
         <td class="num">${safe(() => fmt(lineEntered(l), currency))}</td>
-        <td>${!readOnly && html`<button class="icon" aria-label="Remove line" onClick=${() => set({ ...doc, lines: doc.lines.filter((_, j) => j !== i) })}>×</button>`}</td>
+        <td>${!readOnly && html`<button class="icon" aria-label=${`Remove line ${i + 1}`} onClick=${() => set({ ...doc, lines: doc.lines.filter((_, j) => j !== i) })}>×</button>`}</td>
       </tr>`)}</tbody>
     </table>
     <div class="lines-foot">
@@ -116,7 +118,7 @@ const TaxModeSelect = ({ value, onChange, disabled }) => html`
   </select>`;
 
 const RateField = ({ doc, set, disabled, note, onTyped }) => doc.currency !== base() && html`
-  <${Field} label=${`Rate: 1 ${doc.currency} = ? ${base()}`} hint=${note}>
+  <${Field} label=${`Rate: 1 ${doc.currency} = ? ${base()}`} hint=${note} name="rate">
     <input class="num" inputmode="decimal" value=${doc.rate} disabled=${disabled} onInput=${(e) => { onTyped?.(); set({ ...doc, rate: e.target.value }); }} />
   <//>`;
 
@@ -169,6 +171,12 @@ export function InvoiceEditor({ kind, id }) {
     return next;
   });
   const d = s.analysis.docs.get(doc.id);
+  // What the form held when it was opened or last saved. Anything different is unsaved work.
+  const kept = useRef(null);
+  if (kept.current === null) kept.current = JSON.stringify(doc);
+  useDirty(JSON.stringify(doc) !== kept.current && doc.status !== 'void');
+  const unsure = (doc.status === 'draft' && doc.readInfo?.unsure) || [];
+  const checkNote = (f) => (unsure.includes(f) ? 'The reader was not sure of this. Compare it with the bill.' : '');
   if (!isNew && !d) return html`<${Page} title="Not found"><${Empty}>This document no longer exists.<//><//>`;
   const readOnly = doc.status === 'void' || d?.inv.status === 'void'; // the saved state counts, even before the form catches up
   const title = `${isNew ? 'New ' : ''}${doc.credit ? w.credit : w.one}${doc.number ? ' ' + doc.number : ''}`;
@@ -187,6 +195,8 @@ export function InvoiceEditor({ kind, id }) {
       if (i >= 0) { delete next.sentAt; delete next.emailPending; const was = co.invoices[i]; if (was.sentAt) next.sentAt = was.sentAt; if (was.emailPending) next.emailPending = true; }
       if (i >= 0) co.invoices[i] = next; else co.invoices.push(next);
     });
+    kept.current = JSON.stringify(next);
+    saved();
     setDoc(next);
     toast(status === 'approved' ? 'Approved' : 'Saved');
     if (then) then(next); else if (isNew) go(`${w.path}/${next.id}`);
@@ -198,16 +208,23 @@ export function InvoiceEditor({ kind, id }) {
     setDoc((dd) => ({ ...dd, contactId: id }));
   }, 'Contact added');
 
-  const remove = () => confirm('Delete this draft?') && act(async () => {
-    await update((co) => { co.invoices = co.invoices.filter((x) => x.id !== doc.id); });
+  // Deleting a draft is done at once and can be undone from the bar that follows.
+  const remove = () => act(async () => {
+    await update((co) => { co.invoices = co.invoices.filter((x) => x.id !== doc.id); }, { undo: 'Draft deleted' });
+    saved();
     go(w.path);
   });
 
-  const voidIt = () => confirm('Void this document? It will no longer count in your books.') && act(async () => {
-    if (d.settlements.length) throw new Error('Remove payments and credits first.');
-    await update((co) => { const x = co.invoices.find((y) => y.id === doc.id); checkLock(co, x.date); x.status = 'void'; });
-    setDoc({ ...doc, status: 'void' });
-  });
+  const voidIt = async () => {
+    if (!(await ask({ title: `Void this ${doc.credit ? w.credit.toLowerCase() : w.one.toLowerCase()}?`, body: 'It stays on record but no longer counts in your books. This cannot be reversed.', yes: 'Void it', danger: true }))) return;
+    await act(async () => {
+      if (d.settlements.length) throw new Error('Remove payments and credits first.');
+      await update((co) => { const x = co.invoices.find((y) => y.id === doc.id); checkLock(co, x.date); x.status = 'void'; });
+      kept.current = JSON.stringify({ ...doc, status: 'void' });
+      saved();
+      setDoc({ ...doc, status: 'void' });
+    });
+  };
 
   const copy = () => {
     const n = { ...structuredClone(doc), id: uid(), number: '', status: 'draft', date: today(), dueDate: addDays(today(), c.settings.paymentTermsDays || 0) };
@@ -216,35 +233,43 @@ export function InvoiceEditor({ kind, id }) {
       // A copy is dated today, so it takes today's rate, not the old document's. No rate found: left blank to be typed in.
       if (n.currency !== c.settings.baseCurrency) n.rate = (await getRate(n.currency, c.settings.baseCurrency, n.date).catch(() => null))?.rate || '';
       await update((co) => { co.invoices.push(n); });
+      saved();
       go(`${w.path}/${n.id}`);
     }, 'Copied as a new draft');
   };
 
-  const removeSettlement = (st) => confirm('Remove this entry?') && act(() => update((co) => {
+  const removeSettlement = (st) => act(() => update((co) => {
     checkLock(co, st.date);
     const [t, sid] = [st.id[0], st.id.slice(2)];
     if (t === 'p') { co.payments = co.payments.filter((p) => p.id !== sid); unlinkBankItem(co, 'payment', sid); }
     else co.allocations = co.allocations.filter((a) => a.id !== sid);
-  }));
+  }, { undo: st.id[0] === 'p' ? 'Payment removed' : 'Credit removed' }));
 
-  const email = () => confirm(`Email this to ${c.contacts.find((x) => x.id === doc.contactId)?.email || '(no address)'}?`)
-    && act(async () => {
+  const email = async () => {
+    const to = c.contacts.find((x) => x.id === doc.contactId)?.email;
+    if (!(await ask({ title: 'Email this invoice?', body: to ? `It will be sent from your Gmail to ${to}.` : 'This contact has no email address yet.', yes: 'Send' }))) return;
+    await act(async () => {
       await sendInvoiceEmail(doc.id);
       // Take the sent mark into the form, so a later Save cannot wipe it and cause a second send.
-      setDoc((dd) => { const { emailPending, ...rest } = dd; return { ...rest, sentAt: new Date().toISOString() }; });
+      const mark = (dd) => { const { emailPending, ...rest } = dd; return { ...rest, sentAt: new Date().toISOString() }; };
+      kept.current = JSON.stringify(mark(JSON.parse(kept.current)));
+      setDoc(mark);
     }, 'Email sent');
+  };
 
   const openCredits = d && !doc.credit ? [...s.analysis.docs.values()].filter((x) => x.inv.credit && x.inv.kind === kind
     && x.inv.contactId === doc.contactId && x.inv.currency === doc.currency && x.inv.status === 'approved' && x.outstanding > 0) : [];
   const approved = d?.inv.status === 'approved';
 
   return html`<${Page} title=${html`${title} ${d && html`<${Badge} d=${d} />`}`} actions=${html`
+      ${approved && html`<button class="danger apart" onClick=${voidIt}>Void</button>`}
+      ${!isNew && doc.status === 'draft' && html`<button class="danger apart" onClick=${remove}>Delete</button>`}
       <button onClick=${() => go(w.path)}>Back</button>
-      ${approved && html`<button onClick=${() => go(`${w.path}/${doc.id}/print`)}>Print / PDF</button>`}
-      ${approved && kind === 'sale' && html`<button onClick=${email} title=${canSendMail() ? '' : 'Connect Google with email on in Settings'}>Email${doc.sentAt ? ' again' : ''}</button>`}
-      ${!isNew && html`<button onClick=${copy}>Copy</button>`}
-      ${approved && html`<button class="danger" onClick=${voidIt}>Void</button>`}
-      ${!isNew && doc.status === 'draft' && html`<button class="danger" onClick=${remove}>Delete</button>`}
+      ${!isNew && html`<${Menu} label="More">
+        ${approved && html`<button onClick=${() => go(`${w.path}/${doc.id}/print`)}>Print / PDF</button>`}
+        ${approved && kind === 'sale' && html`<button onClick=${email} title=${canSendMail() ? '' : 'Connect Google with email on in Settings'}>Email${doc.sentAt ? ' again' : ''}</button>`}
+        <button onClick=${copy}>Copy</button>
+      <//>`}
       ${!readOnly && doc.status === 'draft' && html`<button onClick=${() => save('draft')}>Save draft</button>`}
       ${!readOnly && html`<button class="primary" onClick=${() => save('approved')}>${doc.status === 'approved' ? 'Save' : 'Approve'}</button>`}`}>
     ${doc.readInfo && doc.status === 'draft' && html`<div class="banner read">
@@ -256,18 +281,20 @@ export function InvoiceEditor({ kind, id }) {
     </div>`}
     ${doc.attachments?.length > 0 && html`<p class="attached">Original file: ${doc.attachments.map((a) => html`<button key=${a.fileId} onClick=${() => act(() => openAttachment(a))}>${a.name}</button>`)}</p>`}
     <div class="card form-grid">
-      <${Field} label=${kind === 'sale' ? 'To' : 'From'}><${ContactSelect} value=${doc.contactId} disabled=${readOnly} onChange=${(v) => setDoc({ ...doc, contactId: v })} /><//>
-      <${Field} label="Date"><input type="date" value=${doc.date} disabled=${readOnly} onInput=${(e) => setDoc(moveDate(doc, e.target.value, c.settings.paymentTermsDays || 0))} /><//>
-      ${!doc.credit && html`<${Field} label="Due date"><input type="date" value=${doc.dueDate} disabled=${readOnly} onInput=${(e) => setDoc({ ...doc, dueDate: e.target.value })} /><//>`}
-      <${Field} label=${kind === 'sale' ? 'Number' : 'Their invoice number'} hint=${kind === 'sale' && !doc.number ? 'Set when approved' : ''}>
+      <${Field} label=${kind === 'sale' ? 'To' : 'From'} name="contact" check=${checkNote('supplier')}><${ContactSelect} value=${doc.contactId} disabled=${readOnly} onChange=${(v) => setDoc({ ...doc, contactId: v })} /><//>
+      <${Field} label="Date" name="date" check=${checkNote('date')}><input type="date" value=${doc.date} disabled=${readOnly} onInput=${(e) => setDoc(moveDate(doc, e.target.value, c.settings.paymentTermsDays || 0))} /><//>
+      ${!doc.credit && html`<${Field} label="Due date" check=${checkNote('dueDate')}><input type="date" value=${doc.dueDate} disabled=${readOnly} onInput=${(e) => setDoc({ ...doc, dueDate: e.target.value })} /><//>`}
+      <${Field} label=${kind === 'sale' ? 'Number' : 'Their invoice number'} hint=${kind === 'sale' && !doc.number ? 'Set when approved' : ''} check=${checkNote('billNumber')}>
         <input value=${doc.number} disabled=${readOnly} onInput=${(e) => setDoc({ ...doc, number: e.target.value })} /><//>
       <${Field} label="Reference"><input value=${doc.reference || ''} disabled=${readOnly} onInput=${(e) => setDoc({ ...doc, reference: e.target.value })} /><//>
-      <${Field} label="Currency"><${CurrencySelect} value=${doc.currency} disabled=${readOnly || d?.settlements.length > 0}
+      <${Field} label="Currency" check=${checkNote('currency')}><${CurrencySelect} value=${doc.currency} disabled=${readOnly || d?.settlements.length > 0}
         onChange=${setCurrency} /><//>
       <${RateField} doc=${doc} set=${setDoc} disabled=${readOnly} note=${live.note} onTyped=${live.typed} />
       <${Field} label="Amounts are"><${TaxModeSelect} value=${doc.taxMode} disabled=${readOnly} onChange=${(v) => setDoc({ ...doc, taxMode: v })} /><//>
     </div>
-    <div class="card"><${LinesEditor} doc=${doc} set=${setDoc} currency=${doc.currency} readOnly=${readOnly} /></div>
+    <div class="card">
+      ${['lines', 'total', 'tax', 'account'].some((f) => unsure.includes(f)) && html`<p class="flag">Check the lines, amounts and accounts against the bill: the reader was not sure of ${['lines', 'total', 'tax', 'account'].filter((f) => unsure.includes(f)).join(', ')}.</p>`}
+      <${LinesEditor} doc=${doc} set=${setDoc} currency=${doc.currency} readOnly=${readOnly} /></div>
 
     ${showPay && html`<div class="card"><h3>Payment details</h3>
       <div class="form-grid">
@@ -341,11 +368,11 @@ export function PaymentModal({ d, onClose, preset }) {
   return html`<${Modal} title=${`${inv.credit ? 'Refund' : 'Payment'}: ${inv.number || contactName(inv.contactId)}`} onClose=${onClose}>
     <div class="form-grid two">
       <${Field} label="Date"><input type="date" value=${p.date} onInput=${(e) => setP({ ...p, date: e.target.value })} /><//>
-      <${Field} label="Bank account"><select value=${p.bankAccountId || ''} disabled=${!!preset?.bankAccountId} onChange=${(e) => setP({ ...p, bankAccountId: e.target.value, bankAmount: null })}>
+      <${Field} label="Bank account" name="bank"><select value=${p.bankAccountId || ''} disabled=${!!preset?.bankAccountId} onChange=${(e) => setP({ ...p, bankAccountId: e.target.value, bankAmount: null })}>
         ${banks.map((b) => html`<option value=${b.id}>${b.name} (${b.currency || S})</option>`)}</select><//>
-      <${Field} label=${`Amount (${inv.currency})`} hint=${`Owing ${fmt(d.outstanding, inv.currency)}`}>
+      <${Field} label=${`Amount (${inv.currency})`} hint=${`Owing ${fmt(d.outstanding, inv.currency)}`} name="amount">
         <${Money} value=${p.amount} currency=${inv.currency} onChange=${(v) => setP({ ...p, amount: v })} /><//>
-      ${!sameCur && html`<${Field} label=${`Amount in bank (${B})`} hint=${p.amount && bankAmount ? `Rate ${impliedRate(p.amount, inv.currency, bankAmount, B)}` : ''}>
+      ${!sameCur && html`<${Field} label=${`Amount in bank (${B})`} name="bankAmount" hint=${p.amount && bankAmount ? `Rate ${impliedRate(p.amount, inv.currency, bankAmount, B)}` : ''}>
         <${Money} value=${bankAmount} currency=${B} disabled=${preset?.bankAmount != null} onChange=${(v) => setP({ ...p, bankAmount: v })} /><//>`}
       ${needRate && html`<${Field} label=${`Rate today: 1 ${B} = ? ${S}`} hint=${live.note}><input class="num" value=${p.rate} onInput=${(e) => { live.typed(); setP({ ...p, rate: e.target.value }); }} /><//>`}
     </div>
@@ -405,7 +432,7 @@ export function RepeatingList() {
     ${rows.length ? html`<table class="grid click">
       <thead><tr><th>Contact</th><th>Type</th><th>Schedule</th><th>Next</th><th>Ends</th><th class="num">Amount</th><th>Creates</th><th>Status</th></tr></thead>
       <tbody>${rows.map((r) => html`<tr key=${r.id} onClick=${() => go(`repeating/${r.id}`)}>
-        <td>${contactName(r.template.contactId)}</td><td>${WORDS[r.template.kind].one}</td><td>${everyText(r)}</td>
+        <td><${RowOpen} href=${`#/repeating/${r.id}`}>${contactName(r.template.contactId) || '(no contact)'}<//></td><td>${WORDS[r.template.kind].one}</td><td>${everyText(r)}</td>
         <td>${r.active ? fmtDate(r.nextDate) : ''}</td><td>${fmtDate(r.endDate)}</td>
         <td class="num">${safe(() => fmt(docTotals(r.template, s.company.settings.taxRates).total, r.template.currency))} <small>${r.template.currency}</small></td>
         <td>${r.createAs === 'approved' ? (r.autoEmail ? 'Approved + emailed' : 'Approved') : 'Draft'}</td>
@@ -442,23 +469,29 @@ export function RepeatingEditor({ id }) {
     next.autoEmail = next.autoEmail && next.createAs === 'approved' && t.kind === 'sale';
     validateInvoice({ ...c, settings: { ...c.settings, lockDate: null } }, { ...t, date: next.nextDate, status: 'approved' });
     if (next.autoEmail && !contact?.email) throw new Error('This contact has no email address. Add one in Contacts.');
-    if (next.active && next.nextDate <= today() && !confirm(`The next date is today or earlier, so invoices up to today will be created now${next.autoEmail ? (canSendMail() ? ' and emailed' : '. They will be emailed once Google is connected with email on') : ''}. Continue?`)) return;
+    if (next.active && next.nextDate <= today() && !(await ask({ title: 'Create invoices now?', yes: 'Create them',
+      body: `The next date is today or earlier, so invoices up to today will be created now${next.autoEmail ? (canSendMail() ? ' and emailed' : '. They will be emailed once Google is connected with email on') : ''}.` }))) return;
     await update((co) => {
       const i = co.recurring.findIndex((x) => x.id === next.id);
       if (i >= 0) co.recurring[i] = next; else co.recurring.push(next);
     });
+    saved();
     await housekeeping(); // anything already due is created now, at the day's rate, and emailed if set to
     go('repeating');
   }, 'Saved');
 
-  const remove = () => confirm('Delete this repeating invoice? Invoices already created stay.') && act(async () => {
-    await update((co) => { co.recurring = co.recurring.filter((x) => x.id !== r.id); });
+  const remove = () => act(async () => {
+    await update((co) => { co.recurring = co.recurring.filter((x) => x.id !== r.id); }, { undo: 'Repeating invoice deleted. Invoices already created stay.' });
+    saved();
     go('repeating');
   });
+  const kept = useRef(null);
+  if (kept.current === null) kept.current = JSON.stringify(r);
+  useDirty(JSON.stringify(r) !== kept.current);
 
   return html`<${Page} title=${isNew ? 'New repeating invoice' : 'Repeating invoice'} actions=${html`
+      ${!isNew && html`<button class="danger apart" onClick=${remove}>Delete</button>`}
       <button onClick=${() => go('repeating')}>Back</button>
-      ${!isNew && html`<button class="danger" onClick=${remove}>Delete</button>`}
       <button class="primary" onClick=${save}>Save</button>`}>
     <div class="card form-grid">
       <${Field} label="Repeat every"><div class="pair"><input class="num" type="number" min="1" value=${r.every} onInput=${(e) => setR({ ...r, every: e.target.value })} />
@@ -476,7 +509,7 @@ export function RepeatingEditor({ id }) {
     </div>
     <div class="card form-grid">
       <${Field} label="Type"><select value=${t.kind} onChange=${(e) => setT({ ...t, kind: e.target.value })}><option value="sale">Invoice</option><option value="bill">Bill</option></select><//>
-      <${Field} label=${t.kind === 'sale' ? 'To' : 'From'}><${ContactSelect} value=${t.contactId} onChange=${(v) => setT({ ...t, contactId: v })} /><//>
+      <${Field} label=${t.kind === 'sale' ? 'To' : 'From'} name="contact"><${ContactSelect} value=${t.contactId} onChange=${(v) => setT({ ...t, contactId: v })} /><//>
       <${Field} label="Due after (days)"><input class="num" type="number" min="0" value=${t.dueDays} onInput=${(e) => setT({ ...t, dueDays: Math.max(0, Math.round(+e.target.value) || 0) })} /><//>
       <${Field} label="Reference"><input value=${t.reference} onInput=${(e) => setT({ ...t, reference: e.target.value })} /><//>
       <${Field} label="Currency"><${CurrencySelect} value=${t.currency} onChange=${(v) => setT({ ...t, currency: v, rate: lastRate(c, v) })} /><//>

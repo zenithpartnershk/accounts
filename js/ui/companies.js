@@ -1,4 +1,4 @@
-import { html, useState, useEffect, useRef, useStore, go, fmtDate, base, act, toast, download, Field, Page, Empty, CurrencySelect, CURRENCIES, shrinkImage } from './lib.js';
+import { html, useState, useEffect, useRef, useStore, go, fmtDate, base, act, ask, toast, download, Field, Page, Empty, CurrencySelect, CURRENCIES, shrinkImage, useDirty, saved } from './lib.js';
 import { state, update, uid, openCompany, createCompany, importCompany, removeCompany, clientId, setClientId, connectDrive, disconnectDrive,
   listRemote, openRemote, mailEnabled, canSendMail } from '../store/store.js';
 import { DEFAULT_EMAIL } from '../core/email.js';
@@ -18,19 +18,22 @@ export function Companies() {
   useEffect(() => { if (driveOn(s)) listRemote().then(setRemote).catch(() => setRemote([])); }, [s.drive === 'off' || s.drive === 'signed-out']);
 
   const create = () => act(async () => {
-    if (!form.name.trim()) throw new Error('Give the company a name.');
+    if (!form.name.trim()) { const e = new Error('Give the company a name.'); e.field = 'name'; throw e; }
     await createCompany({ ...form, name: form.name.trim(), fyStartMonth: +form.fyStartMonth });
     go('dashboard');
   });
   const open = (id) => act(async () => { await openCompany(id); go('dashboard'); });
   const fromFile = (file) => act(async () => {
     const doc = JSON.parse(await file.text());
-    if (s.index.some((c) => c.id === doc.id) && !confirm('This company is already on this device. Replace it with the file?')) return;
+    if (s.index.some((c) => c.id === doc.id) && !(await ask({ title: 'Replace the company on this device?', body: `"${doc.name}" is already here. Opening the file replaces it with the file's contents.`, yes: 'Replace', danger: true }))) return;
     await importCompany(doc);
     go('dashboard');
   });
-  const remove = (c) => confirm(`Remove "${c.name}" from this device?${driveOn(s) ? ' The copy in Google Drive stays.' : ' Export a backup first if you want to keep it.'}`)
-    && act(() => removeCompany(c.id));
+  const remove = async (c) => {
+    if (!(await ask({ title: `Remove "${c.name}" from this device?`, yes: 'Remove', danger: true,
+      body: driveOn(s) ? 'The copy in Google Drive stays, and you can open it from there again.' : 'Google Drive is not connected, so this is the only copy. Export a backup first if you want to keep it.' }))) return;
+    await act(() => removeCompany(c.id));
+  };
   const local = new Set(s.index.map((c) => c.id));
   const onlyRemote = (remote || []).filter((r) => !local.has(r.companyId));
 
@@ -44,7 +47,7 @@ export function Companies() {
     <div class="card">
       <h3>New company</h3>
       <div class="form-grid">
-        <${Field} label="Name"><input value=${form.name} onInput=${(e) => setForm({ ...form, name: e.target.value })} onKeyDown=${(e) => e.key === 'Enter' && create()} /><//>
+        <${Field} label="Name" name="name"><input value=${form.name} onInput=${(e) => setForm({ ...form, name: e.target.value })} onKeyDown=${(e) => e.key === 'Enter' && create()} /><//>
         <${Field} label="Home currency" hint="Cannot be changed later"><${CurrencySelect} value=${form.baseCurrency} onChange=${(v) => setForm({ ...form, baseCurrency: v })} /><//>
         <${Field} label="Financial year starts"><select value=${form.fyStartMonth} onChange=${(e) => setForm({ ...form, fyStartMonth: e.target.value })}>
           ${MONTHS.map((m, i) => html`<option value=${i + 1}>${m}</option>`)}</select><//>
@@ -89,7 +92,7 @@ export function Settings() {
 
   const save = () => act(async () => {
     const { name, ...settings } = f;
-    if (!name.trim()) throw new Error('Company name is missing.');
+    if (!name.trim()) { const e = new Error('Company name is missing.'); e.field = 'name'; throw e; }
     for (const t of settings.taxRates) if (!t.name.trim() || !/^\d+(\.\d+)?$/.test(String(t.rate).trim())) throw new Error('Each tax rate needs a name and a percent, e.g. 7.5');
     settings.taxRates = settings.taxRates.map((t) => ({ ...t, name: t.name.trim(), rate: String(t.rate).trim() }));
     for (const k of ['nextInvoiceNumber', 'nextCreditNumber']) settings[k] = Math.max(1, Math.round(+settings[k]) || 1);
@@ -106,12 +109,18 @@ export function Settings() {
     const fresh = structuredClone({ name: state.company.name, logo: null, paymentProfiles: [], ...state.company.settings, email: { ...DEFAULT_EMAIL, bccSelf: '', ...(state.company.settings.email || {}) } });
     start.current = fresh;
     setF(structuredClone(fresh));
+    // The Google client ID and the Anthropic key belong to this browser, not the company; they save with the same button.
+    if (cid.trim() !== clientId()) setClientId(cid);
+    if (akey.trim() !== claudeKey()) setClaudeKey(akey);
+    saved();
   }, 'Settings saved');
+  const dirty = JSON.stringify(f) !== JSON.stringify(start.current) || cid.trim() !== clientId() || akey.trim() !== claudeKey();
+  useDirty(dirty);
 
   const mailOn = mailEnabled() && canSendMail();
-  return html`<${Page} title="Settings" actions=${html`<button class="primary" onClick=${save}>Save settings</button>`}>
+  return html`<${Page} title="Settings" actions=${html`${dirty && html`<span class="unsaved" role="status">Unsaved changes</span>`}<button class="primary" onClick=${save}>Save settings</button>`}>
     <div class="card"><h3>Company</h3><div class="form-grid">
-      <${Field} label="Name"><input value=${f.name} onInput=${set('name')} /><//>
+      <${Field} label="Name" name="name"><input value=${f.name} onInput=${set('name')} /><//>
       <${Field} label="Tax number"><input value=${f.taxNumber} onInput=${set('taxNumber')} /><//>
       <${Field} label="Home currency"><input value=${f.baseCurrency} disabled /><//>
       <${Field} label="Address (shown on invoices)" class="wide"><textarea rows="3" value=${f.address} onInput=${set('address')} /><//>
@@ -171,10 +180,11 @@ export function Settings() {
     <div class="card"><h3>Google Drive and Gmail</h3>
       <p class="muted">These apply to this browser, for all companies. Setup steps are in docs/SETUP.md.</p>
       <div class="form-grid">
-        <${Field} label="Google client ID" class="wide"><input value=${cid} placeholder="1234-abc.apps.googleusercontent.com" onInput=${(e) => setCid(e.target.value)} onBlur=${() => cid.trim() !== clientId() && setClientId(cid)} /><//>
+        <${Field} label="Google client ID" class="wide"><input value=${cid} placeholder="1234-abc.apps.googleusercontent.com" onInput=${(e) => setCid(e.target.value)} /><//>
       </div>
       <p>Drive: <strong>${driveOn(s) ? 'connected' : s.drive === 'off' ? 'not set up' : 'not connected'}</strong> · Email: <strong>${mailOn ? 'on' : 'off'}</strong></p>
       <div class="actions left">
+        ${cid.trim() !== clientId() && html`<span class="muted">Save settings to use this client ID.</span>`}
         ${s.drive !== 'off' && !driveOn(s) && html`<button class="primary" onClick=${() => act(() => connectDrive({ gmail: false }))}>Connect Drive</button>`}
         ${s.drive !== 'off' && !mailOn && html`<button onClick=${() => act(() => connectDrive({ gmail: true }), 'Connected')}>Connect Drive and allow sending email</button>`}
         ${mailOn && html`<button onClick=${() => act(() => connectDrive({ gmail: false }))}>Turn email off</button>`}
@@ -188,7 +198,7 @@ export function Settings() {
       <div class="form-grid">
         <${Field} label="Anthropic API key (this browser only)" class="wide" hint="Kept in this browser. Never saved to the company file, Google Drive or anywhere else. Clear the box to remove it.">
           <input type="password" autocomplete="off" value=${akey} placeholder="sk-ant-…" onInput=${(e) => setAkey(e.target.value)}
-            onBlur=${() => { if (akey.trim() !== claudeKey()) { setClaudeKey(akey); toast(akey.trim() ? 'Key saved in this browser' : 'Key removed'); } }} /><//>
+            /><//>
       </div>
       <p>Reader in use: <strong>${claudeKey() ? 'Claude' : 'on this device'}</strong></p>
     </div>

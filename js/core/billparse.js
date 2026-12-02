@@ -261,7 +261,7 @@ export function toDraftBill(company, ex, { uid, today, fileName, reader, who = {
   if (shaky.length) warnings.unshift(`The reader was not sure about: ${shaky.join(', ')}.`);
   if (ex.notes) warnings.push(`Reader's note: ${clean(ex.notes).slice(0, 300)}`);
 
-  bill.readInfo = { reader, fileName: fileName || '', warnings, newContactName, similarContactId: who.similarId || null };
+  bill.readInfo = { reader, fileName: fileName || '', warnings, newContactName, similarContactId: who.similarId || null, unsure: [...new Set([...(ex.unsure || []), ...(who.flag ? ['supplier'] : [])])] };
   return { bill, warnings, newContactName, createContact };
 }
 

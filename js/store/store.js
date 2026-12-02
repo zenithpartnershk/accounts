@@ -23,6 +23,7 @@ export const state = {
   driveMessage: '',
   conflict: null,     // { remote } while the user decides
   mailHeld: [],       // approved invoices waiting for a manual send
+  undo: null,         // { label, before } for a few seconds after a change that can be taken back
 };
 
 const listeners = new Set();
@@ -62,6 +63,7 @@ export async function init() {
 
 export async function openCompany(id, { housekeep = true } = {}) {
   await flushPush(); // anything still waiting to upload for the company being left
+  state.undo = null;
   setCompany(migrate(await idb.getCompany(id)));
   localStorage.setItem('lastCompany', id);
   emit();
@@ -71,6 +73,7 @@ export async function openCompany(id, { housekeep = true } = {}) {
 
 export async function closeCompany() {
   await flushPush();
+  state.undo = null;
   setCompany(null);
   localStorage.removeItem('lastCompany');
   emit();
@@ -94,17 +97,38 @@ export async function housekeeping() {
 }
 
 // Apply a change. `fn` edits a copy; if it throws, nothing is saved.
-export async function update(fn) {
-  const draft = structuredClone(state.company);
+// opts.undo: a short label ("Contact deleted"). The change can then be taken back for a few seconds.
+let undoTimer;
+export async function update(fn, { undo } = {}) {
+  const before = state.company;
+  const draft = structuredClone(before);
   const result = fn(draft);
   draft.updatedAt = new Date().toISOString();
   setCompany(draft);
+  clearTimeout(undoTimer);
+  state.undo = undo ? { label: undo, before } : null;   // any later change makes an older undo unsafe, so it is dropped
+  if (undo) undoTimer = setTimeout(() => { state.undo = null; emit(); }, 8000);
   emit();
   await idb.putCompany(draft);
   await sync.markDirty(draft.id);
   await refreshIndex();
   schedulePush();
   return result;
+}
+
+// Put the books back exactly as they were before the last undoable change.
+export async function undoLast() {
+  const u = state.undo;
+  if (!u || u.before.id !== state.company?.id) return;
+  clearTimeout(undoTimer);
+  state.undo = null;
+  const doc = { ...u.before, updatedAt: new Date().toISOString() };
+  setCompany(doc);
+  emit();
+  await idb.putCompany(doc);
+  await sync.markDirty(doc.id);
+  await refreshIndex();
+  schedulePush();
 }
 
 export async function createCompany(opts) {

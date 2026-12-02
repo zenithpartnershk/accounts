@@ -1,4 +1,4 @@
-import { html, useState, useStore, go, fmt, fmtDate, base, act, Money, Field, Modal, Empty, Page, AccountSelect, CurrencySelect } from './lib.js';
+import { html, useState, useEffect, useRef, useStore, go, fmt, fmtDate, base, act, Money, Field, Modal, Empty, Page, AccountSelect, CurrencySelect, RowOpen, useDirty, saved, contactForm } from './lib.js';
 import { update, uid, today } from '../store/store.js';
 import { TYPES } from '../core/accounts.js';
 import { balances } from '../core/reports.js';
@@ -21,35 +21,48 @@ export function Contacts() {
     <div class="toolbar"><span /><input type="search" placeholder="Search" value=${q} onInput=${(e) => setQ(e.target.value)} /></div>
     ${rows.length ? html`<table class="grid click">
       <thead><tr><th>Name</th><th>Company</th><th>Recipient</th><th>Email</th><th class="num">They owe you (${base()})</th><th class="num">You owe them (${base()})</th></tr></thead>
-      <tbody>${rows.map((c) => html`<tr key=${c.id} onClick=${() => setEdit(structuredClone(c))}><td>${c.name}</td><td>${c.company}</td><td>${c.recipient}</td><td>${c.email}</td>
+      <tbody>${rows.map((c) => html`<tr key=${c.id} onClick=${() => setEdit(structuredClone(c))}><td><${RowOpen} onOpen=${() => setEdit(structuredClone(c))}>${c.name}<//></td><td>${c.company}</td><td>${c.recipient}</td><td>${c.email}</td>
         <td class="num">${owing.get(c.id + 'sale') ? fmt(owing.get(c.id + 'sale'), base()) : ''}</td>
         <td class="num">${owing.get(c.id + 'bill') ? fmt(owing.get(c.id + 'bill'), base()) : ''}</td></tr>`)}</tbody>
-    </table>` : html`<${Empty}>No contacts yet. Customers and suppliers both live here.<//>`}
+    </table>` : html`<${Empty}>${s.company.contacts.length ? 'No contact matches that search.'
+      : html`<p>No contacts yet. Customers and suppliers both live here. They are also added for you when a bill or a bank line names someone new.</p>
+        <button class="primary" onClick=${() => setEdit({ id: uid(), name: '', company: '', recipient: '', email: '', address: '', taxNumber: '' })}>New contact</button>`}<//>`}
     ${edit && html`<${ContactModal} contact=${edit} onClose=${() => setEdit(null)} />`}
   <//>`;
 }
 
-function ContactModal({ contact, onClose }) {
+// Lets any contact pick box open this form: lib.js holds the hook, this component answers it.
+export function ContactFormHost() {
+  const [job, setJob] = useState(null);
+  useEffect(() => { contactForm.open = (onSaved) => setJob({ onSaved, contact: { id: uid(), name: '', company: '', recipient: '', email: '', address: '', taxNumber: '' } }); }, []);
+  if (!job) return null;
+  return html`<${ContactModal} contact=${job.contact} onClose=${() => setJob(null)} onSaved=${job.onSaved} />`;
+}
+
+function ContactModal({ contact, onClose, onSaved }) {
   const s = useStore();
   const [c, setC] = useState(contact);
+  const first = useRef(JSON.stringify(contact));
   const exists = s.company.contacts.some((x) => x.id === c.id);
   const set = (k) => (e) => setC({ ...c, [k]: e.target.value });
   const save = () => act(async () => {
-    if (!c.name.trim()) throw new Error('Name is missing.');
-    await update((co) => { const i = co.contacts.findIndex((x) => x.id === c.id); if (i >= 0) co.contacts[i] = c; else co.contacts.push(c); });
+    if (!c.name.trim()) { const e = new Error('Name is missing.'); e.field = 'name'; throw e; }
+    const next = { ...c, name: c.name.trim() };
+    await update((co) => { const i = co.contacts.findIndex((x) => x.id === next.id); if (i >= 0) co.contacts[i] = next; else co.contacts.push(next); });
     onClose();
+    onSaved?.(next.id);
   }, 'Saved');
   const remove = () => act(async () => {
     const co = s.company;
     if (co.invoices.some((i) => i.contactId === c.id) || co.bankTxns.some((t) => t.contactId === c.id) || co.recurring.some((r) => r.template.contactId === c.id)) {
       throw new Error('This contact is used on documents and cannot be deleted.');
     }
-    await update((d) => { d.contacts = d.contacts.filter((x) => x.id !== c.id); });
+    await update((d) => { d.contacts = d.contacts.filter((x) => x.id !== c.id); }, { undo: `Contact "${c.name}" deleted` });
     onClose();
-  }, 'Deleted');
-  return html`<${Modal} title=${exists ? 'Edit contact' : 'New contact'} onClose=${onClose}>
+  });
+  return html`<${Modal} title=${exists ? 'Edit contact' : 'New contact'} onClose=${onClose} dirty=${JSON.stringify(c) !== first.current}>
     <div class="form-grid two">
-      <${Field} label="Name" class="wide" hint="How this contact appears in lists and pick boxes"><input value=${c.name} onInput=${set('name')} /><//>
+      <${Field} label="Name" class="wide" name="name" hint="How this contact appears in lists and pick boxes"><input data-autofocus value=${c.name} onInput=${set('name')} /><//>
       <${Field} label="Company name" hint="Printed on invoices. Left blank, the name above is used"><input value=${c.company || ''} onInput=${set('company')} /><//>
       <${Field} label="Recipient name" hint="Printed as Attn: and used to greet them in emails"><input value=${c.recipient || ''} onInput=${set('recipient')} /><//>
       <${Field} label="Email" hint="Used when emailing invoices"><input type="email" value=${c.email || ''} onInput=${set('email')} /><//>
@@ -74,7 +87,7 @@ export function Accounts() {
       <thead><tr><th>Code</th><th>Name</th><th>Type</th><th class="num">Balance (${base()})</th></tr></thead>
       <tbody>${Object.entries(TYPES).map(([type, t]) => s.company.accounts.filter((a) => a.type === type).sort((a, b) => a.code.localeCompare(b.code)).map((a) => {
         const v = bal.get(a.id)?.amount || 0;
-        return html`<tr key=${a.id} class=${a.archived ? 'faded' : ''} onClick=${() => setEdit(structuredClone(a))}><td>${a.code}</td>
+        return html`<tr key=${a.id} class=${a.archived ? 'faded' : ''} onClick=${() => setEdit(structuredClone(a))}><td><${RowOpen} onOpen=${() => setEdit(structuredClone(a))}>${a.code}<//></td>
           <td>${a.name}${a.currency && a.currency !== base() ? html` <span class="tag">${a.currency}</span>` : ''}${a.system ? html` <span class="tag" title=${SYSTEM_NOTE[a.system]}>system</span>` : ''}${a.archived ? html` <span class="tag">archived</span>` : ''}</td>
           <td>${t.label}</td><td class="num">${v ? fmt(['asset', 'expense'].includes(t.cls) ? v : -v, base()) : ''}</td></tr>`;
       }))}</tbody>
@@ -95,6 +108,8 @@ export function AccountModal({ preset, onClose }) {
     return String(n);
   };
   const [a, setA] = useState(() => ({ id: uid(), code: preset.code || nextCode(), name: '', type: 'expense', ...preset }));
+  const first = useRef(null);
+  if (first.current === null) first.current = JSON.stringify(a);
   const used = exists && s.journals.some((j) => j.lines.some((l) => l.accountId === a.id));
   const save = () => act(async () => {
     if (!a.code.trim() || !a.name.trim()) throw new Error('Code and name are both needed.');
@@ -109,10 +124,10 @@ export function AccountModal({ preset, onClose }) {
     const inUse = used || co.invoices.some((i) => i.lines.some((l) => l.accountId === a.id)) || co.recurring.some((r) => r.template.lines.some((l) => l.accountId === a.id))
       || co.bankLines.some((l) => l.bankAccountId === a.id);
     if (inUse) throw new Error('This account is in use. Archive it instead.');
-    await update((d) => { d.accounts = d.accounts.filter((x) => x.id !== a.id); });
+    await update((d) => { d.accounts = d.accounts.filter((x) => x.id !== a.id); }, { undo: `Account ${a.code} ${a.name} deleted` });
     onClose();
   }, 'Deleted');
-  return html`<${Modal} title=${exists ? 'Edit account' : a.type === 'bank' ? 'New bank account' : 'New account'} onClose=${onClose}>
+  return html`<${Modal} title=${exists ? 'Edit account' : a.type === 'bank' ? 'New bank account' : 'New account'} onClose=${onClose} dirty=${JSON.stringify(a) !== first.current}>
     <div class="form-grid two">
       <${Field} label="Code"><input value=${a.code} onInput=${(e) => setA({ ...a, code: e.target.value })} /><//>
       <${Field} label="Name"><input value=${a.name} onInput=${(e) => setA({ ...a, name: e.target.value })} /><//>
@@ -133,9 +148,10 @@ export function Journals() {
   const rows = [...s.company.journals].sort((a, b) => (a.date < b.date ? 1 : -1));
   return html`<${Page} title="Manual journals" actions=${html`<button class="primary" onClick=${() => go('journals/new')}>New journal</button>`}>
     ${rows.length ? html`<table class="grid click"><thead><tr><th>Date</th><th>Narration</th><th class="num">Amount (${base()})</th></tr></thead>
-      <tbody>${rows.map((j) => html`<tr key=${j.id} onClick=${() => go(`journals/${j.id}`)}><td>${fmtDate(j.date)}</td><td>${j.narration}</td>
+      <tbody>${rows.map((j) => html`<tr key=${j.id} onClick=${() => go(`journals/${j.id}`)}><td><${RowOpen} href=${`#/journals/${j.id}`}>${fmtDate(j.date)}<//></td><td>${j.narration}</td>
         <td class="num">${fmt(j.lines.reduce((t, l) => t + (l.debit || 0), 0), base())}</td></tr>`)}</tbody></table>`
-      : html`<${Empty}>No manual journals. Use them for accruals, corrections and opening balances of anything but bank accounts (for a bank account, use Receive money so the bank balance is right).<//>`}
+      : html`<${Empty}><p>No manual journals. Use them for accruals, corrections and opening balances of anything but bank accounts (for a bank account, use Receive money so the bank balance is right).</p>
+        <button class="primary" onClick=${() => go('journals/new')}>New journal</button><//>`}
   <//>`;
 }
 
@@ -154,29 +170,34 @@ export function JournalEditor({ id }) {
       validateJournal(c, next);
       if (i >= 0) c.journals[i] = next; else c.journals.push(next);
     });
+    saved();
     go('journals');
   }, 'Saved');
-  const remove = () => confirm('Delete this journal?') && act(async () => {
-    await update((c) => { checkLock(c, c.journals.find((x) => x.id === j.id)?.date); c.journals = c.journals.filter((x) => x.id !== j.id); }); // the saved date, not one typed into the form
+  const remove = () => act(async () => {
+    await update((c) => { checkLock(c, c.journals.find((x) => x.id === j.id)?.date); c.journals = c.journals.filter((x) => x.id !== j.id); }, { undo: 'Journal deleted' }); // the saved date, not one typed into the form
+    saved();
     go('journals');
   });
+  const kept = useRef(null);
+  if (kept.current === null) kept.current = JSON.stringify(j);
+  useDirty(JSON.stringify(j) !== kept.current);
   return html`<${Page} title=${exists ? 'Manual journal' : 'New manual journal'} actions=${html`
+      ${exists && html`<button class="danger apart" onClick=${remove}>Delete</button>`}
       <button onClick=${() => go('journals')}>Back</button>
-      ${exists && html`<button class="danger" onClick=${remove}>Delete</button>`}
       <button class="primary" onClick=${save}>Save</button>`}>
     <div class="card form-grid">
-      <${Field} label="Date"><input type="date" value=${j.date} onInput=${(e) => setJ({ ...j, date: e.target.value })} /><//>
+      <${Field} label="Date" name="date"><input type="date" value=${j.date} onInput=${(e) => setJ({ ...j, date: e.target.value })} /><//>
       <${Field} label="Narration" class="wide"><input value=${j.narration} onInput=${(e) => setJ({ ...j, narration: e.target.value })} /><//>
     </div>
-    <div class="card">
+    <div class="card" data-field="lines">
       <table class="grid lines-table">
         <thead><tr><th>Description</th><th class="w-acct">Account</th><th class="num w-amt">Debit</th><th class="num w-amt">Credit</th><th class="w-x"></th></tr></thead>
         <tbody>${j.lines.map((l, i) => html`<tr key=${i}>
-          <td><input value=${l.description || ''} onInput=${(e) => setLine(i, { description: e.target.value })} /></td>
-          <td><${AccountSelect} value=${l.accountId} onChange=${(v) => setLine(i, { accountId: v })} /></td>
-          <td><${Money} value=${l.debit} currency=${base()} blankZero onChange=${(v) => setLine(i, { debit: Math.abs(v), credit: v ? 0 : l.credit })} /></td>
-          <td><${Money} value=${l.credit} currency=${base()} blankZero onChange=${(v) => setLine(i, { credit: Math.abs(v), debit: v ? 0 : l.debit })} /></td>
-          <td><button class="icon" aria-label="Remove line" onClick=${() => setJ({ ...j, lines: j.lines.filter((_, k) => k !== i) })}>×</button></td></tr>`)}</tbody>
+          <td><input value=${l.description || ''} aria-label=${`Line ${i + 1} description`} onInput=${(e) => setLine(i, { description: e.target.value })} /></td>
+          <td><${AccountSelect} value=${l.accountId} aria-label=${`Line ${i + 1} account`} onChange=${(v) => setLine(i, { accountId: v })} /></td>
+          <td><${Money} value=${l.debit} currency=${base()} blankZero aria-label=${`Line ${i + 1} debit`} onChange=${(v) => setLine(i, { debit: Math.abs(v), credit: v ? 0 : l.credit })} /></td>
+          <td><${Money} value=${l.credit} currency=${base()} blankZero aria-label=${`Line ${i + 1} credit`} onChange=${(v) => setLine(i, { credit: Math.abs(v), debit: v ? 0 : l.debit })} /></td>
+          <td><button class="icon" aria-label=${`Remove line ${i + 1}`} onClick=${() => setJ({ ...j, lines: j.lines.filter((_, k) => k !== i) })}>×</button></td></tr>`)}</tbody>
         <tfoot><tr><td><button onClick=${() => setJ({ ...j, lines: [...j.lines, blank()] })}>Add line</button></td><td class="num">Total ${base()}</td>
           <td class="num">${fmt(dr, base())}</td><td class="num">${fmt(cr, base())}</td><td></td></tr>
           ${dr !== cr && html`<tr><td></td><td class="num warn">Out by</td><td class="num warn" colspan="2">${fmt(Math.abs(dr - cr), base())}</td><td></td></tr>`}</tfoot>

@@ -1,5 +1,5 @@
-import { html, useState, useStore, go, fmt, fmtDate, base, contactName, bankAccounts, act, toast, Money, Field, Modal, Empty, Page,
-  AccountSelect, ContactSelect, TaxSelect, unlinkBankItem, useLiveRate } from './lib.js';
+import { html, useState, useRef, useStore, go, fmt, fmtDate, base, contactName, bankAccounts, act, toast, Money, Field, Modal, Empty, Page,
+  AccountSelect, ContactSelect, TaxSelect, unlinkBankItem, useLiveRate, RowOpen, ask } from './lib.js';
 import { update, uid, today } from '../store/store.js';
 import { convert } from '../core/money.js';
 import { bankCurrency } from '../core/accounts.js';
@@ -35,7 +35,8 @@ export function BankList() {
         ${cur !== base() && html`<div class="muted">${fmt(x.amount, base())} ${base()} in the books</div>`}
         <div class=${todo ? 'tile-todo' : 'muted'}>${todo ? `${todo} to reconcile` : 'Nothing to reconcile'}</div>
       </a>`;
-    })}</div>` : html`<${Empty}>Add a bank account to start. Then import a statement (CSV) from your bank.<//>`}
+    })}</div>` : html`<${Empty}><p>No bank accounts yet. Add one, then import a statement (a CSV file from your bank) and match each line to your invoices and bills.</p>
+      <button class="primary" onClick=${() => setModal('add')}>Add bank account</button><//>`}
     ${modal === 'add' && html`<${AccountModal} preset=${{ type: 'bank', currency: base() }} onClose=${() => setModal(null)} />`}
     ${modal === 'transfer' && html`<${TransferModal} onClose=${() => setModal(null)} />`}
   <//>`;
@@ -74,7 +75,7 @@ export function BankAccount({ id, tab = 'reconcile' }) {
 
 function StatementLines({ lines, cur }) {
   const unlink = (l) => act(() => update((c) => { c.bankLines.find((x) => x.id === l.id).matches = []; }), 'Unreconciled. The matched entry is still in your books.');
-  const remove = (l) => confirm('Delete this statement line?') && act(() => update((c) => { c.bankLines = c.bankLines.filter((x) => x.id !== l.id); }));
+  const remove = (l) => act(() => update((c) => { c.bankLines = c.bankLines.filter((x) => x.id !== l.id); }, { undo: 'Statement line deleted' }));
   if (!lines.length) return html`<${Empty}>No statement lines yet.<//>`;
   return html`<table class="grid">
     <thead><tr><th>Date</th><th>Description</th><th>Reference</th><th class="num">Amount</th><th>Status</th><th></th></tr></thead>
@@ -96,19 +97,20 @@ function Transactions({ id, cur, open }) {
       if (inv) go(`${inv.kind === 'sale' ? 'sales' : 'bills'}/${inv.id}`);
     } else if (j.type === 'spend' || j.type === 'receive') open({ txn: { id: j.sourceId } });
     else if (j.type === 'journal') go(`journals/${j.sourceId}`);
-    else if (j.type === 'transfer' && confirm('Delete this transfer?')) {
-      act(() => update((co) => {
+    else if (j.type === 'transfer') {
+      // A transfer has no form of its own: opening it offers to delete it, and the delete can be undone.
+      ask({ title: 'Delete this transfer?', body: `${fmtDate(j.date)}: ${j.narration}. Both bank accounts are put back.`, yes: 'Delete', danger: true }).then((ok) => ok && act(() => update((co) => {
         checkLock(co, j.date);
         co.transfers = co.transfers.filter((x) => x.id !== j.sourceId);
         unlinkBankItem(co, 'transfer', j.sourceId);
-      }), 'Transfer deleted');
+      }, { undo: 'Transfer deleted' })));
     }
   };
   if (!t.rows.length) return html`<${Empty}>No transactions in this account yet.<//>`;
   return html`<table class="grid click">
     <thead><tr><th>Date</th><th>Description</th><th>Contact</th><th class="num">In</th><th class="num">Out</th><th class="num">Balance</th><th>Reconciled</th></tr></thead>
     <tbody>${[...t.rows].reverse().map((r, i) => html`<tr key=${i} onClick=${() => click(r.journal)}>
-      <td>${fmtDate(r.date)}</td><td>${r.narration}</td><td>${contactName(r.journal.contactId)}</td>
+      <td>${fmtDate(r.date)}</td><td><${RowOpen} onOpen=${() => click(r.journal)}>${r.narration}<//></td><td>${contactName(r.journal.contactId)}</td>
       <td class="num">${r.f > 0 ? fmt(r.f, cur) : ''}</td><td class="num">${r.f < 0 ? fmt(-r.f, cur) : ''}</td>
       <td class="num">${fmt(r.balanceF, cur)}</td><td>${used.has(keyOf(r.journal)) ? 'Yes' : ''}</td></tr>`)}</tbody>
   </table>`;
@@ -261,6 +263,8 @@ export function TxnModal({ bankAccountId, kind, id, onClose }) {
     taxMode: c.settings.taxRates.length ? 'inclusive' : 'none', lines: [{ description: '', qty: '1', unitPrice: 0, accountId: null, taxRateId: null }],
   });
   const exists = c.bankTxns.some((x) => x.id === t.id);
+  const first = useRef(null);
+  if (first.current === null) first.current = JSON.stringify(t);
   const live = useLiveRate({ from: cur, to: S, date: t.date, skipFirst: exists }, (rate) => setT((tt) => ({ ...tt, rate })));
   const save = () => act(async () => {
     const next = { ...t, rate: cur === S ? '1' : t.rate, description: t.description || t.lines[0]?.description || '' };
@@ -272,13 +276,13 @@ export function TxnModal({ bankAccountId, kind, id, onClose }) {
     });
     onClose();
   }, 'Saved');
-  const remove = () => confirm('Delete this transaction?') && act(async () => {
-    await update((co) => { checkLock(co, co.bankTxns.find((x) => x.id === t.id)?.date); co.bankTxns = co.bankTxns.filter((x) => x.id !== t.id); unlinkBankItem(co, 'txn', t.id); }); // the saved date, not one typed into the form
+  const remove = () => act(async () => {
+    await update((co) => { checkLock(co, co.bankTxns.find((x) => x.id === t.id)?.date); co.bankTxns = co.bankTxns.filter((x) => x.id !== t.id); unlinkBankItem(co, 'txn', t.id); }, { undo: 'Transaction deleted' }); // the saved date, not one typed into the form
     onClose();
-  }, 'Deleted');
-  return html`<${Modal} wide title=${t.kind === 'spend' ? 'Spend money' : 'Receive money'} onClose=${onClose}>
+  });
+  return html`<${Modal} wide title=${t.kind === 'spend' ? 'Spend money' : 'Receive money'} onClose=${onClose} dirty=${JSON.stringify(t) !== first.current}>
     <div class="form-grid">
-      <${Field} label="Date"><input type="date" value=${t.date} onInput=${(e) => setT({ ...t, date: e.target.value })} /><//>
+      <${Field} label="Date" name="date"><input type="date" value=${t.date} onInput=${(e) => setT({ ...t, date: e.target.value })} /><//>
       <${Field} label=${t.kind === 'spend' ? 'Paid to' : 'Received from'}><${ContactSelect} value=${t.contactId} onChange=${(v) => setT({ ...t, contactId: v })} /><//>
       <${Field} label="Reference"><input value=${t.reference} onInput=${(e) => setT({ ...t, reference: e.target.value })} /><//>
       <${Field} label="Amounts are"><select value=${t.taxMode} onChange=${(e) => setT({ ...t, taxMode: e.target.value })}>
@@ -309,9 +313,9 @@ export function TransferModal({ fromId, onClose }) {
   return html`<${Modal} title="Transfer money" onClose=${onClose}>
     <div class="form-grid two">
       <${Field} label="From"><select value=${t.fromAccountId} onChange=${(e) => setT({ ...t, fromAccountId: e.target.value })}>${banks.map(opt)}</select><//>
-      <${Field} label="To"><select value=${t.toAccountId} onChange=${(e) => setT({ ...t, toAccountId: e.target.value })}>${banks.map(opt)}</select><//>
+      <${Field} label="To" name="toAccount"><select value=${t.toAccountId} onChange=${(e) => setT({ ...t, toAccountId: e.target.value })}>${banks.map(opt)}</select><//>
       <${Field} label="Date"><input type="date" value=${t.date} onInput=${(e) => setT({ ...t, date: e.target.value })} /><//>
-      <${Field} label=${`Amount sent (${A})`}><${Money} value=${t.fromAmount} currency=${A} blankZero onChange=${(v) => setT({ ...t, fromAmount: v })} /><//>
+      <${Field} label=${`Amount sent (${A})`} name="amount"><${Money} value=${t.fromAmount} currency=${A} blankZero onChange=${(v) => setT({ ...t, fromAmount: v })} /><//>
       ${A !== B && html`<${Field} label=${`Amount received (${B})`}><${Money} value=${t.toAmount} currency=${B} blankZero onChange=${(v) => setT({ ...t, toAmount: v })} /><//>`}
       ${A !== S && B !== S && html`<${Field} label=${`Rate: 1 ${A} = ? ${S}`} hint=${live.note}><input class="num" value=${t.rate} onInput=${(e) => { live.typed(); setT({ ...t, rate: e.target.value }); }} /><//>`}
       <${Field} label="Description" class="wide"><input value=${t.description} onInput=${(e) => setT({ ...t, description: e.target.value })} /><//>

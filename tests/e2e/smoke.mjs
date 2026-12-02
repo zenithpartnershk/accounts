@@ -61,7 +61,7 @@ try {
 
   // bank account
   await page.goto(url + '#/bank');
-  await page.getByRole('button', { name: 'Add bank account' }).click();
+  await page.locator('.page-head').getByRole('button', { name: 'Add bank account' }).click();
   await page.getByRole('dialog').locator('label.field', { hasText: 'Name' }).locator('input').fill('HKD Current');
   await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
   await page.locator('.tile', { hasText: 'HKD Current' }).waitFor();
@@ -80,8 +80,10 @@ try {
 
   // invoice
   await page.goto(url + '#/sales/new');
-  promptText = 'Acme Ltd';
-  await field('To').selectOption('+');
+  await field('To').selectOption('+');                      // opens the real contact form
+  await page.getByRole('dialog', { name: 'New contact' }).locator('label.field', { hasText: 'Name' }).first().locator('input').fill('Acme Ltd');
+  await page.getByRole('dialog', { name: 'New contact' }).getByRole('button', { name: 'Save' }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('label.field select')].some((el) => el.selectedOptions[0]?.textContent === 'Acme Ltd'));
   await page.locator('.lines-table input[placeholder=Description]').fill('Consulting');
   await page.locator('.lines-table tbody tr').first().locator('input.num').nth(1).fill('1000');
   await page.locator('.lines-table tbody tr').first().locator('select').first().selectOption({ label: '4000 Sales' });
@@ -92,6 +94,7 @@ try {
   await shot('invoice');
 
   // print view
+  await page.getByRole('button', { name: 'More' }).click();
   await page.getByRole('button', { name: 'Print / PDF' }).click();
   await page.locator('.sheet', { hasText: 'INVOICE' }).waitFor();
   assert.match(await page.locator('.sheet').innerText(), /Acme Ltd[\s\S]*Consulting[\s\S]*1,000\.00/);
@@ -152,6 +155,7 @@ try {
   await field('Create as').selectOption('approved');
   await shot('repeating');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('alertdialog', { name: 'Create invoices now?' }).getByRole('button', { name: 'Create them' }).click();
   await page.getByRole('heading', { name: 'Repeating invoices' }).waitFor();
   await page.goto(url + '#/sales');
   await page.locator('tr', { hasText: 'INV-0002' }).getByText('Awaiting payment').waitFor();
@@ -247,8 +251,9 @@ try {
   });
   await page.goto(url + '#/settings');
   await field('Anthropic API key').fill('sk-ant-test-key');
-  await field('Anthropic API key').blur();
-  await page.getByText('Key saved in this browser').waitFor();
+  await page.getByText('Unsaved changes').waitFor();
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await page.getByText('Settings saved').waitFor();
   await page.goto(url + '#/bills');
   await page.locator('label.button input[type=file]').setInputFiles({ name: 'acme2.pdf', mimeType: 'application/pdf', buffer: makePdf(billLines) });
   await page.getByText('Read from acme2.pdf by Claude').waitFor();

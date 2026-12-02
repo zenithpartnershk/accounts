@@ -102,7 +102,30 @@ async function step(name, fn) {
     await page.keyboard.press('Escape').catch(() => {}); // close any open dialog so the next step starts clean
   }
 }
-const go = async (hash) => { await page.goto(url + '#/' + hash); await page.locator('.page h1').first().waitFor(); };
+// Go to a page. If the page being left holds unsaved work the app asks first; the run always chooses to leave.
+const go = async (hash) => {
+  const target = '#/' + hash;
+  if (await page.evaluate((h) => location.hash === h, target)) { await page.locator('.page h1').first().waitFor(); return; }
+  await page.goto(url + target);
+  // Either the app applies the move, or it asks about unsaved work on the page being left: then say Leave.
+  await page.waitForFunction((h) => document.body.dataset.route === h || !!document.querySelector('[role=alertdialog]'), target);
+  const leave = page.getByRole('alertdialog', { name: 'Leave without saving?' }).getByRole('button', { name: 'Leave' });
+  if (await leave.isVisible()) {
+    await leave.click();
+    await page.waitForFunction((h) => document.body.dataset.route === h, target);
+  }
+  await page.locator('.page h1').first().waitFor();
+};
+// Answer an in-app question, returning its text.
+const answer = async (button, pg = page) => {
+  const q = pg.getByRole('alertdialog');
+  await q.waitFor();
+  const text = await q.innerText();
+  await q.getByRole('button', { name: button, exact: true }).click();
+  await q.waitFor({ state: 'detached' });
+  return text;
+};
+const more = async (item, pg = page) => { await pg.getByRole('button', { name: 'More' }).click(); await pg.getByRole('button', { name: item, exact: true }).click(); };
 const field = (label, scope = page) => scope.locator('label.field', { has: page.locator('.label', { hasText: new RegExp(`^${label}`) }) }).locator('input, select, textarea').first();
 const dialog = () => page.getByRole('dialog');
 const toast = (text) => page.locator('.toast', { hasText: text }).last().waitFor();
@@ -125,7 +148,13 @@ async function newDoc(path, { contact, date, lines, currency, taxMode }) {
   if (contact) {
     const sel = field(path.startsWith('sales') ? 'To' : 'From');
     if (await sel.locator('option', { hasText: new RegExp(`^${contact}$`) }).count()) await sel.selectOption({ label: contact });
-    else { promptText = contact; await sel.selectOption('+'); await page.waitForFunction((c) => [...document.querySelectorAll('label.field select')].some((s) => s.selectedOptions[0]?.textContent === c), contact); }
+    else {
+      await sel.selectOption('+');
+      const form = page.getByRole('dialog', { name: 'New contact' });
+      await form.locator('label.field', { hasText: 'Name' }).first().locator('input').fill(contact);
+      await form.getByRole('button', { name: 'Save' }).click();
+      await page.waitForFunction((c) => [...document.querySelectorAll('label.field select')].some((s) => s.selectedOptions[0]?.textContent === c), contact);
+    }
   }
   if (date) await field('Date').fill(date);
   if (currency) await field('Currency').selectOption(currency);
@@ -147,7 +176,9 @@ try {
     await field('Financial year starts').selectOption('4');
     await page.getByRole('button', { name: 'Create company' }).click();
     await page.getByRole('heading', { name: 'UAT Co' }).waitFor();
-    assert.equal(await page.locator('.chart-empty').count(), 8); // empty company: every chart says so
+    assert.equal(await page.locator('.chart').count(), 0);       // no charts until there is something to chart
+    assert.equal(await page.locator('.start li').count(), 5);    // a getting-started list instead
+    assert.equal(await page.locator('.start li.done').count(), 0);
   });
 
   await step('Settings: tax rate, company details, numbering', async () => {
@@ -174,7 +205,7 @@ try {
   await step('Bank accounts in two currencies', async () => {
     for (const [name, cur] of [['HKD Main', 'HKD'], ['USD Account', 'USD']]) {
       await go('bank');
-      await page.getByRole('button', { name: 'Add bank account' }).click();
+      await page.locator('.page-head').getByRole('button', { name: 'Add bank account' }).click();
       await field('Name', dialog()).fill(name);
       await field('Currency', dialog()).selectOption(cur);
       await dialog().getByRole('button', { name: 'Save' }).click();
@@ -195,7 +226,7 @@ try {
   });
 
   await step('Print view shows tax line and address', async () => {
-    await page.getByRole('button', { name: 'Print / PDF' }).click();
+    await more('Print / PDF');
     const sheet = await page.locator('.sheet').innerText();
     assert.match(sheet, /UAT Co[\s\S]*1 Test Road/);
     assert.match(sheet, /GST 10%\s+100\.00/);
@@ -246,6 +277,7 @@ try {
     await go('sales');
     await page.locator('tr', { hasText: inv1 }).click();
     await page.getByRole('button', { name: 'Void' }).click();
+    await answer('Void it');
     await errorToast('Remove payments and credits first');
     await fillLine(0, { price: '10' });
     await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -257,13 +289,14 @@ try {
     assert.match(await totalText(), /Subtotal\s+100\.00[\s\S]*Tax \(included\)\s+10\.00[\s\S]*Total HKD\s+110\.00/);
     await approve();
     const n = await docNumber();
-    await page.getByRole('button', { name: 'Copy' }).click();
+    await more('Copy');
     await toast('Copied as a new draft');
     await page.getByRole('heading', { name: /^Invoice\s*Draft/ }).waitFor();
     await page.getByRole('button', { name: 'Delete' }).click();
     await page.getByRole('heading', { name: 'Invoices', exact: true }).waitFor();
     await page.locator('tr', { hasText: n }).click();
     await page.getByRole('button', { name: 'Void' }).click();
+    await answer('Void it');
     await page.locator('.page-head .badge', { hasText: 'Void' }).waitFor();
     assert.ok(await field('Date').isDisabled());
   });
@@ -308,7 +341,7 @@ try {
     assert.equal(await field('Shown on this invoice').inputValue(), 'HSBC 111-222');
     await boxes.nth(1).check();
     await approve();
-    await page.getByRole('button', { name: 'Print / PDF' }).click();
+    await more('Print / PDF');
     const sheet = await page.locator('.sheet').innerText();
     assert.match(sheet, /Client Two Holdings Ltd\s+Attn: Mei Wong/);
     assert.match(sheet, /PAYMENT DETAILS\s+HSBC HKD\s+HSBC 111-222\s+FPS\s+FPS id 9988/i);
@@ -316,6 +349,7 @@ try {
     await page.locator('tr', { hasText: 'Client Two' }).first().click();   // reopen: ticks and text are kept
     assert.deepEqual([await boxes.nth(0).isChecked(), await boxes.nth(1).isChecked()], [true, true]);
     await page.getByRole('button', { name: 'Void' }).click();              // keep later figures unchanged
+    await answer('Void it');
     await page.locator('.page-head .badge', { hasText: 'Void' }).waitFor();
   });
 
@@ -501,6 +535,7 @@ try {
     await field('To').selectOption({ label: 'Client Two' });
     await fillLine(0, { desc: 'Retainer [Month] [Year]', price: '1000', account: '4000 Sales' });
     await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await answer('Create them');
     await page.getByRole('heading', { name: 'Repeating invoices' }).waitFor();
     await go('sales');
     await page.getByRole('button', { name: /^Draft/ }).click();
@@ -605,6 +640,7 @@ try {
     assert.ok(!backup.toString().includes('googleClientId') && !backup.toString().includes('sk-ant'));
     await page.locator('.side .company').click();
     await page.locator('tr', { hasText: 'UAT Co' }).getByRole('button', { name: 'Remove' }).click();
+    assert.match(await answer('Remove'), /only copy/); // Drive is not connected yet, and the question says so
     await page.locator('tr', { hasText: 'UAT Co' }).waitFor({ state: 'detached' });
     await page.locator('input[type=file][accept*=json]').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: backup });
     await page.getByRole('heading', { name: 'UAT Co' }).waitFor();
@@ -624,7 +660,7 @@ try {
     await page.getByRole('button', { name: 'Create company' }).click();
     await page.getByRole('heading', { name: 'Other Co' }).waitFor();
     await go('sales');
-    await page.getByText('Nothing here yet.').waitFor();
+    await page.getByText('No invoices yet.').waitFor();
     await go('contacts');
     assert.equal(await page.locator('tr', { hasText: 'Client One' }).count(), 0);
     await page.locator('.side .company').click();
@@ -651,6 +687,7 @@ try {
     await other.locator('.page h1', { hasText: /UAT-\d+/ }).waitFor();
     const used = +(await other.locator('.page h1').innerText()).match(/UAT-(\d+)/)[1];
     await other.getByRole('button', { name: 'Void' }).click();
+    await answer('Void it', other);
     await other.locator('.page-head .badge', { hasText: 'Void' }).waitFor();
     await other.close();
     await page.reload();                                   // this tab now holds the newer books
@@ -667,9 +704,8 @@ try {
   await step('Comma decimals in quantity and rate; cancelling a new contact keeps the old one', async () => {
     await newDoc('sales/new', { contact: 'Client One', date: TODAY, lines: [{ desc: 'Half day', qty: '0,5', price: '1000', account: '4000 Sales' }], taxMode: 'none' });
     assert.match(await totalText(), /Total HKD\s+500\.00/);
-    promptText = '';
     await field('To').selectOption('+');
-    await page.waitForTimeout(100);
+    await page.getByRole('dialog', { name: 'New contact' }).getByRole('button', { name: 'Cancel' }).click();
     assert.equal(await field('To').evaluate((el) => el.selectedOptions[0].textContent), 'Client One');
     await go('dashboard');
   });
@@ -679,7 +715,8 @@ try {
   await step('Connect Drive: company file is created in the Zenith Accounts folder', async () => {
     await go('settings');
     await field('Google client ID').fill('test-client.apps.googleusercontent.com');
-    await field('Google client ID').blur();
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await toast('Settings saved');
     await page.getByRole('button', { name: 'Connect Drive and allow sending email' }).click();
     await page.locator('.drive.saved').waitFor();
     const folder = [...drive.files.values()].find((f) => f.folder && f.name === 'Zenith Accounts');
@@ -721,15 +758,17 @@ try {
   await step('Email an invoice through Gmail', async () => {
     await go('sales');
     await page.locator('tr', { hasText: inv1 }).click();
-    await page.getByRole('button', { name: 'Email', exact: true }).click();
+    await more('Email');
+    assert.match(await answer('Send'), /one@example\.com/);
     await toast('Email sent');
-    assert.match(lastDialog, /one@example\.com/);
     const raw = drive.mail.at(-1);
     assert.match(raw, /^To: one@example\.com\r\n/);
     assert.match(raw, new RegExp(`Subject: Invoice ${inv1} from UAT Co`));
     assert.ok(Buffer.from(raw.split('\r\n\r\n')[1].replace(/\r\n/g, ''), 'base64').toString('utf8').includes('Hi Client One,'));
     await page.getByText(/Emailed \d/).waitFor();
+    await page.getByRole('button', { name: 'More' }).click();
     await page.getByRole('button', { name: 'Email again' }).waitFor();
+    await page.keyboard.press('Escape');
   });
 
   await step('Repeating invoice set to email sends once on creation', async () => {
@@ -740,9 +779,9 @@ try {
     await page.locator('label.check', { hasText: 'Email each invoice' }).locator('input').check();
     await fillLine(0, { desc: 'Monthly retainer', price: '2000', account: '4000 Sales' });
     await page.getByRole('button', { name: 'Save', exact: true }).click();
+    assert.match(await answer('Create them'), /created now and emailed/);
     await page.getByRole('heading', { name: 'Repeating invoices' }).waitFor();
     await expectMail(sent + 1);                                         // sent as soon as the rule is saved
-    assert.match(lastDialog, /created now and emailed/);
     assert.match(drive.mail.at(-1), /To: one@example\.com/);
     await page.locator('.side .company').click();
     await page.locator('tr', { hasText: 'UAT Co' }).getByRole('button', { name: 'Open' }).click();

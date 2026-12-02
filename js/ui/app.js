@@ -1,19 +1,30 @@
-import { html, render, useState, useEffect, useStore, useRoute, go, fmt, fmtDate, base, contactName, bankAccounts, act, toast, Toasts, Modal, Page } from './lib.js';
-import { init, state, closeCompany, resolveConflict, connectDrive, pushNow, sendInvoiceEmail, canSendMail, today } from '../store/store.js';
+import { html, render, useState, useEffect, useStore, useRoute, go, fmt, fmtDate, base, contactName, bankAccounts, act, ask, toast, Toasts, AskHost, Modal, Page, RowOpen } from './lib.js';
+import { init, state, update, closeCompany, resolveConflict, connectDrive, pushNow, sendInvoiceEmail, canSendMail, today } from '../store/store.js';
 import { balances, profitAndLoss, aged, fyStart } from '../core/reports.js';
 import { InvoiceList, InvoiceEditor, InvoicePrint, RepeatingList, RepeatingEditor, Badge } from './invoices.js';
 import { BankList, BankAccount } from './bank.js';
-import { Contacts, Accounts, Journals, JournalEditor } from './lists.js';
+import { Contacts, Accounts, Journals, JournalEditor, ContactFormHost } from './lists.js';
 import { ReportIndex, Report } from './reports.js';
 import { Companies, Settings } from './companies.js';
 import { HelpPanel } from './assistant.js';
 import { ChartFrame, Columns, Line, Bars, INK } from './charts.js';
 import { periodFor, cashByMonth, profitByMonth, bankTrend, cashExpected, agedReceivables, topCosts, topCustomers, incomeByAccount } from '../core/charts.js';
 
-const NAV = [
-  ['dashboard', 'Dashboard'], ['sales', 'Invoices'], ['bills', 'Bills'], ['repeating', 'Repeating'], ['bank', 'Bank'],
-  ['contacts', 'Contacts'], ['reports', 'Reports'], ['accounts', 'Accounts'], ['journals', 'Journals'], ['settings', 'Settings'],
+// Navigation in groups. A null heading means the items stand on their own.
+const NAV_GROUPS = [
+  [null, [['dashboard', 'Dashboard']]],
+  ['Sales', [['sales', 'Invoices'], ['repeating', 'Repeating']]],
+  ['Purchases', [['bills', 'Bills']]],
+  ['Banking', [['bank', 'Bank']]],
+  [null, [['contacts', 'Contacts'], ['reports', 'Reports']]],
+  ['Accounting', [['accounts', 'Accounts'], ['journals', 'Journals']]],
+  [null, [['settings', 'Settings']]],
 ];
+const NAV = NAV_GROUPS.flatMap(([, items]) => items);
+const PAGE_NAME = { ...Object.fromEntries(NAV), companies: 'Companies', menu: 'Menu' };
+// The four places used most, for the bar along the bottom of a phone.
+const PHONE_BAR = [['dashboard', 'Home'], ['sales', 'Invoices'], ['bills', 'Bills'], ['bank', 'Bank']];
+const LIST_PAGES = ['sales', 'bills', 'repeating', 'contacts', 'accounts', 'journals'];
 
 const DRIVE_TEXT = { off: 'Saved on this device only', 'signed-out': 'Drive not connected', idle: 'Drive connected', saving: 'Saving to Drive…', saved: 'Saved to Drive', error: 'Drive error', conflict: 'Drive copy differs' };
 
@@ -46,9 +57,19 @@ function Dashboard() {
   const expected = cashExpected(c, s.analysis, now), ageing = agedReceivables(c, s.analysis, now);
   const costRows = topCosts(c, s.journals, period), customers = topCustomers(c, s.journals, period), incomeBy = incomeByAccount(c, s.journals, period);
   const month = (m) => `${m.label} ${m.year}`;
+  const hasData = s.journals.length > 0;
+  // First steps for a new company. Each ticks itself off from the books; tax is optional.
+  const steps = [
+    [bankAccounts().length > 0, 'Add a bank account', '#/bank', 'So payments have somewhere to land'],
+    [!!(c.settings.address || c.settings.logo), 'Add your address and logo', '#/settings', 'They print on every invoice'],
+    [c.settings.taxRates.length > 0, 'Set tax rates', '#/settings', 'Only if you charge GST or VAT. Skip it otherwise'],
+    [c.invoices.some((i) => i.kind === 'sale'), 'Raise your first invoice', '#/sales/new', 'Or upload a bill under Bills'],
+    [!['off', 'signed-out'].includes(s.drive), 'Connect Google Drive', '#/settings', 'Keeps a copy of your books outside this browser'],
+  ];
+  const showStart = !c.settings.startHidden && steps.some(([done], i) => !done && i !== 2);
   const none = (list, ...keys) => list.every((r) => keys.every((k) => !r[k]));
   // Send every held invoice that can be sent; say which ones could not.
-  const sendHeld = () => confirm(`Email ${s.mailHeld.length} invoice(s) now?`) && act(async () => {
+  const sendHeld = async () => (await ask({ title: `Email ${s.mailHeld.length} invoice${s.mailHeld.length === 1 ? '' : 's'} now?`, body: 'Each goes from your Gmail to its contact.', yes: 'Send' })) && act(async () => {
     const failed = [];
     let sent = 0;
     for (const d of [...s.mailHeld]) {
@@ -73,6 +94,24 @@ function Dashboard() {
       <a class="tile" href="#/bank"><div class="tile-name">Bank lines to reconcile</div><div class="tile-figure">${toReconcile}</div>
         <div class="muted">${toReconcile ? 'Match them to keep the books right' : 'All matched'}</div></a>
     </div>
+    ${showStart && html`<section class="start" aria-label="Getting started">
+      <div class="card-head"><h3>Getting started</h3><button onClick=${() => act(() => update((co) => { co.settings.startHidden = true; }))}>Hide this list</button></div>
+      <ol>${steps.map(([done, label, href, note]) => html`<li class=${done ? 'done' : ''} key=${label}>
+        <span class="tick" aria-hidden="true">${done ? '■' : '□'}</span><a href=${href}>${label}</a>
+        <span class="muted">${done ? 'Done' : note}</span></li>`)}</ol>
+    </section>`}
+    <div class="card"><div class="card-head"><h3>Bank accounts</h3><a href="#/bank">Open bank</a></div>
+      ${bankAccounts().length ? html`<table class="grid click"><tbody>${bankAccounts().map((b) => {
+        const cur = b.currency || B, todo = c.bankLines.filter((l) => l.bankAccountId === b.id && !l.matches?.length).length;
+        return html`<tr key=${b.id} onClick=${() => go(`bank/${b.id}`)}><td><${RowOpen} href=${`#/bank/${b.id}`}>${b.name}<//></td><td>${todo ? html`<span class="badge open">${todo} to reconcile</span>` : ''}</td>
+          <td class="num">${fmt(bal.get(b.id)?.f || 0, cur)} <small>${cur}</small></td></tr>`;
+      })}</tbody></table>` : html`<p class="muted">No bank accounts yet. <a href="#/bank">Add one</a>.</p>`}
+    </div>
+    ${overdue.length > 0 && html`<div class="card"><div class="card-head"><h3>Overdue invoices</h3></div>
+      <table class="grid click"><tbody>${overdue.slice(0, 8).map((d) => html`<tr key=${d.inv.id} onClick=${() => go(`sales/${d.inv.id}`)}>
+        <td><${RowOpen} href=${`#/sales/${d.inv.id}`}>${d.inv.number || '(no number)'}<//></td><td>${contactName(d.inv.contactId)}</td><td>Due ${fmtDate(d.inv.dueDate)}</td>
+        <td class="num">${fmt(d.outstanding, d.inv.currency)} <small>${d.inv.currency}</small></td><td><${Badge} d=${d} /></td></tr>`)}</tbody></table></div>`}
+    ${hasData && html`
     <div class="toolbar"><div class="tabs" role="group" aria-label="Chart period">
       <button class=${mode === 'year' ? 'on' : ''} aria-pressed=${mode === 'year'} onClick=${() => pickMode('year')}>Last 12 months</button>
       <button class=${mode === 'fy' ? 'on' : ''} aria-pressed=${mode === 'fy'} onClick=${() => pickMode('fy')}>This financial year</button></div>
@@ -101,18 +140,7 @@ function Dashboard() {
         table=${{ head: ['Customer', 'Income'], rows: customers.rows.map((r) => [r.label, r.value]) }}><${Bars} rows=${customers.rows} /><//>
       <${ChartFrame} title="Income by account" href="#/reports/pnl" note=${`Where income came from, ${span}.`} empty=${!incomeBy.rows.length}
         table=${{ head: ['Account', 'Income'], rows: incomeBy.rows.map((r) => [r.label, r.value]) }}><${Bars} rows=${incomeBy.rows} /><//>
-    </div>
-    <div class="card"><div class="card-head"><h3>Bank accounts</h3><a href="#/bank">Open bank</a></div>
-      ${bankAccounts().length ? html`<table class="grid click"><tbody>${bankAccounts().map((b) => {
-        const cur = b.currency || B, todo = c.bankLines.filter((l) => l.bankAccountId === b.id && !l.matches?.length).length;
-        return html`<tr key=${b.id} onClick=${() => go(`bank/${b.id}`)}><td>${b.name}</td><td>${todo ? html`<span class="badge open">${todo} to reconcile</span>` : ''}</td>
-          <td class="num">${fmt(bal.get(b.id)?.f || 0, cur)} <small>${cur}</small></td></tr>`;
-      })}</tbody></table>` : html`<p class="muted">No bank accounts yet. <a href="#/bank">Add one</a>.</p>`}
-    </div>
-    ${overdue.length > 0 && html`<div class="card"><div class="card-head"><h3>Overdue invoices</h3></div>
-      <table class="grid click"><tbody>${overdue.slice(0, 8).map((d) => html`<tr key=${d.inv.id} onClick=${() => go(`sales/${d.inv.id}`)}>
-        <td>${d.inv.number}</td><td>${contactName(d.inv.contactId)}</td><td>Due ${fmtDate(d.inv.dueDate)}</td>
-        <td class="num">${fmt(d.outstanding, d.inv.currency)} <small>${d.inv.currency}</small></td><td><${Badge} d=${d} /></td></tr>`)}</tbody></table></div>`}
+    </div>`}
   <//>`;
 }
 
@@ -134,6 +162,8 @@ function Screen({ route }) {
     case 'reports': return b ? html`<${Report} key=${b} name=${b} />` : html`<${ReportIndex} />`;
     case 'settings': return html`<${Settings} key=${state.company.id} />`;
     case 'companies': return html`<${Companies} />`;
+    case 'menu': return html`<${Page} title="Menu"><div class="menu-page">${NAV_GROUPS.map(([head, items]) => html`<div key=${head || items[0][0]}>
+      ${head && html`<h3>${head}</h3>`}${items.map(([k, label]) => html`<a href=${`#/${k}`} key=${k}>${label}</a>`)}</div>`)}</div><//>`;
     default: return html`<${Page} title="Not found"><p><a href="#/dashboard">Go to the dashboard</a></p><//>`;
   }
 }
@@ -146,23 +176,50 @@ function App() {
   const [helpBusy, setHelpBusy] = useState(false);
   // A conversation belongs to one company: never carry it, or its answers, into another.
   useEffect(() => { setChat([]); }, [s.company?.id]);
+  // The browser tab says where you are.
+  useEffect(() => { document.title = [PAGE_NAME[route[0]], s.company?.name, 'Zenith Accounts'].filter(Boolean).join(' · '); }, [route[0], s.company?.name]);
+  // Shortcuts: Ctrl or Cmd+S saves the open form; "/" jumps to search; "n" starts a new item on a list page.
+  useEffect(() => {
+    const on = (e) => {
+      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable;
+      const dialog = [...document.querySelectorAll('.overlay')].pop();
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        const btn = dialog ? dialog.querySelector('.modal-foot button.primary') : document.querySelector('.page-head button.primary');
+        if (btn) { e.preventDefault(); document.activeElement?.blur?.(); btn.click(); }
+        return;
+      }
+      if (typing || dialog || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === '/') { const box = document.querySelector('main input[type=search]'); if (box) { e.preventDefault(); box.focus(); } }
+      if (e.key === 'n' && LIST_PAGES.includes(route[0]) && !route[1]) { const btn = document.querySelector('.page-head button.primary'); if (btn) { e.preventDefault(); btn.click(); } }
+    };
+    addEventListener('keydown', on);
+    return () => removeEventListener('keydown', on);
+  }, [route[0], route[1]]);
   if (!s.ready) return html`<div class="loading">Loading…</div>`;
-  if (!s.company) return html`<div class="solo"><header class="solo-head"><span class="brand">Zenith Accounts</span><${DriveStatus} /></header><${Companies} /><${Toasts} /></div>`;
+  if (!s.company) return html`<div class="solo"><header class="solo-head"><span class="brand">Zenith Accounts</span><${DriveStatus} /></header><${Companies} /><${AskHost} /><${Toasts} /></div>`;
   return html`<div class="shell ${helpOpen ? 'with-help' : ''}">
     <nav class="side no-print">
       <div class="brand">Zenith Accounts</div>
       <button class="company" onClick=${async () => { await closeCompany(); go('companies'); }} title="Switch company">${s.company.name}<small>Switch company</small></button>
-      <div class="nav">${NAV.map(([k, label]) => html`<a href=${`#/${k}`} class=${route[0] === k ? 'on' : ''}>${label}</a>`)}</div>
+      <div class="nav" aria-label="Sections">${NAV_GROUPS.map(([head, items]) => html`<div class="nav-group" key=${head || items[0][0]}>
+        ${head && html`<span class="nav-head">${head}</span>`}
+        ${items.map(([k, label]) => html`<a href=${`#/${k}`} class=${route[0] === k ? 'on' : ''} aria-current=${route[0] === k ? 'page' : undefined} key=${k}>${label}</a>`)}</div>`)}</div>
       <button class="help-open ${helpOpen ? 'on' : ''}" onClick=${() => setHelpOpen(!helpOpen)} aria-expanded=${helpOpen}>Ask for help</button>
       <${DriveStatus} />
     </nav>
     <main><${Screen} route=${route} /></main>
+    <nav class="phone-bar no-print" aria-label="Main">
+      ${PHONE_BAR.map(([k, label]) => html`<a href=${`#/${k}`} class=${route[0] === k ? 'on' : ''} aria-current=${route[0] === k ? 'page' : undefined} key=${k}>${label}</a>`)}
+      <a href="#/menu" class=${!PHONE_BAR.some(([k]) => k === route[0]) ? 'on' : ''}>More</a>
+    </nav>
     ${helpOpen && html`<${HelpPanel} key=${s.company.id} route=${route} chat=${chat} setChat=${setChat} busy=${helpBusy} setBusy=${setHelpBusy} onClose=${() => setHelpOpen(false)} />`}
     ${s.conflict && html`<${Modal} title="Two different copies" onClose=${() => {}}>
       <p>The copy in Google Drive was changed somewhere else (last saved ${fmtDate((s.conflict.remote.modifiedTime || '').slice(0, 10))}), and this device also has changes that were not uploaded.</p>
       <p>Pick the one to keep. The other is replaced. Drive keeps older versions of the file for a while, and a daily copy sits in Zenith Accounts/backups.</p>
       <div class="modal-foot"><button onClick=${() => resolveConflict('remote')}>Use the Drive copy</button><button class="primary" onClick=${() => resolveConflict('local')}>Keep this device's copy</button></div>
     <//>`}
+    <${ContactFormHost} />
+    <${AskHost} />
     <${Toasts} />
   </div>`;
 }

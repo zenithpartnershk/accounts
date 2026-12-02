@@ -1,5 +1,5 @@
-import { html, render, useState, useEffect, useMemo, useRef } from '../../vendor/preact-htm.js';
-import { state, subscribe, update } from '../store/store.js';
+import { html, render, useState, useEffect, useLayoutEffect, useMemo, useRef } from '../../vendor/preact-htm.js';
+import { state, subscribe, update, undoLast } from '../store/store.js';
 import { formatAmount, toPlain, parseAmount } from '../core/money.js';
 import { TYPES } from '../core/accounts.js';
 import { uid } from '../store/schema.js';
@@ -20,10 +20,35 @@ export function useStore() {
 }
 
 const parseHash = () => (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/').map(decodeURIComponent);
+
+// Unsaved work. A form calls useDirty(true) while it holds changes; leaving the page then asks first.
+const guard = { dirty: false, at: location.hash, reverting: false };
+export function useDirty(isDirty) {
+  useEffect(() => { guard.dirty = !!isDirty; return () => { guard.dirty = false; }; }, [!!isDirty]);
+}
+// Call straight after a successful save, before moving on, so the move is not questioned.
+export const saved = () => { guard.dirty = false; };
+addEventListener('beforeunload', (e) => { if (guard.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
 export function useRoute() {
   const [r, set] = useState(parseHash());
   useEffect(() => {
-    const on = () => { set(parseHash()); window.scrollTo(0, 0); };
+    const on = async () => {
+      if (guard.reverting) { guard.reverting = false; return; }
+      if (guard.dirty && location.hash !== guard.at) {
+        const target = location.hash;
+        guard.reverting = true;
+        location.hash = guard.at;                 // stay put while the question is open
+        if (!(await ask({ title: 'Leave without saving?', body: 'Your changes on this page have not been saved.', yes: 'Leave', no: 'Stay', danger: true }))) return;
+        guard.dirty = false;
+        location.hash = target;
+        return;
+      }
+      guard.at = location.hash;
+      document.body.dataset.route = location.hash;   // lets tests and tools see that the move has been applied
+      set(parseHash());
+      window.scrollTo(0, 0);
+    };
     addEventListener('hashchange', on);
     return () => removeEventListener('hashchange', on);
   }, []);
@@ -97,33 +122,97 @@ export const contactName = (id) => state.company.contacts.find((c) => c.id === i
 export const accountName = (id) => { const a = state.company.accounts.find((x) => x.id === id); return a ? `${a.code} ${a.name}` : ''; };
 export const bankAccounts = () => state.company.accounts.filter((a) => a.type === 'bank' && !a.archived);
 
-// ---- toasts and safe actions ----
+// ---- messages, undo, questions ----
 
 let pushToast = () => {};
 export const toast = (message, kind = 'ok') => pushToast({ id: uid(), message, kind });
 
+// Confirmations show one at a time and fade. Errors stay until dismissed and are
+// announced at once. An Undo bar follows any change that can be taken back.
 export function Toasts() {
-  const [list, set] = useState([]);
+  const s = useStore();
+  const [ok, setOk] = useState(null);
+  const [errors, setErrors] = useState([]);
+  const timer = useRef(null);
   useEffect(() => {
     pushToast = (t) => {
-      set((l) => [...l, t]);
-      setTimeout(() => set((l) => l.filter((x) => x.id !== t.id)), t.kind === 'error' ? 7000 : 3000);
+      if (t.kind === 'error') { setErrors((l) => [...l.slice(-2), t]); return; }
+      if (t.kind === 'clear') { setErrors([]); return; }
+      setErrors([]);
+      setOk(t);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => setOk(null), 3500);
     };
+    const onNav = () => setErrors([]);
+    addEventListener('hashchange', onNav);
+    return () => removeEventListener('hashchange', onNav);
   }, []);
-  return html`<div class="toasts" role="status">${list.map((t) => html`<div key=${t.id} class="toast ${t.kind}">${t.message}</div>`)}</div>`;
+  return html`<div class="toasts no-print">
+    <div role="status" aria-live="polite">
+      ${s.undo && html`<div class="toast undo"><span>${s.undo.label}</span><button onClick=${() => act(() => undoLast(), 'Put back')}>Undo</button></div>`}
+      ${ok && html`<div class="toast ok" key=${ok.id}>${ok.message}</div>`}
+    </div>
+    <div role="alert">
+      ${errors.map((t) => html`<div class="toast error" key=${t.id}><span>${t.message}</span>
+        <button class="icon" aria-label="Dismiss message" onClick=${() => setErrors((l) => l.filter((x) => x.id !== t.id))}>×</button></div>`)}
+    </div>
+  </div>`;
+}
+
+// The button that started an action shows it is busy and ignores further presses until the action ends.
+let pressed = null;
+addEventListener('click', (e) => {
+  const b = e.target.closest?.('button, label.button');
+  if (b?.getAttribute('aria-busy') === 'true') { e.preventDefault(); e.stopPropagation(); return; }
+  pressed = b || null;
+}, true);
+
+// Point at the field an error is about: focus it and mark it until it is next changed.
+function markField(name) {
+  const box = document.querySelector(`.overlay:last-of-type [data-field="${name}"]`) || document.querySelector(`[data-field="${name}"]`);
+  if (!box) return;
+  const controls = [...box.querySelectorAll('input:not([disabled]), select:not([disabled]), textarea:not([disabled])')];
+  const el = controls.find((c) => c.tagName === 'SELECT' && !c.value && name === 'lines') || controls[0];
+  if (!el) return;
+  el.setAttribute('aria-invalid', 'true');
+  el.focus();
+  const clear = () => { el.removeAttribute('aria-invalid'); el.removeEventListener('input', clear); el.removeEventListener('change', clear); };
+  el.addEventListener('input', clear);
+  el.addEventListener('change', clear);
 }
 
 // Run something that may throw; show the reason instead of breaking the page.
 export async function act(fn, done) {
+  const btn = pressed?.isConnected ? pressed : null;
+  pressed = null;
+  btn?.setAttribute('aria-busy', 'true');
   try {
     const r = await fn();
-    if (done) toast(done);
+    if (done) toast(done); else pushToast({ kind: 'clear' });
     return r;
   } catch (e) {
     console.warn(e); // shown to the user below; not a crash
     toast(e.message || String(e), 'error');
+    if (e.field) markField(e.field);
     return undefined;
+  } finally {
+    btn?.removeAttribute('aria-busy');
   }
+}
+
+// An in-app question in place of the browser's own pop-up. Resolves true or false.
+let openAsk = () => Promise.resolve(false);
+export const ask = (opts) => openAsk(opts);
+export function AskHost() {
+  const [q, setQ] = useState(null);
+  useEffect(() => { openAsk = (opts) => new Promise((resolve) => setQ({ ...opts, resolve })); }, []);
+  if (!q) return null;
+  const answer = (v) => { setQ(null); q.resolve(v); };
+  return html`<${Modal} title=${q.title} onClose=${() => answer(false)} question>
+    ${q.body && html`<p>${q.body}</p>`}
+    <div class="modal-foot"><button onClick=${() => answer(false)}>${q.no || 'Cancel'}</button>
+      <button class="primary ${q.danger ? 'danger-fill' : ''}" data-autofocus onClick=${() => answer(true)}>${q.yes || 'Continue'}</button></div>
+  <//>`;
 }
 
 export function download(name, text, type = 'application/json') {
@@ -145,8 +234,10 @@ export function Money({ value, currency, onChange, blankZero, ...rest }) {
     onBlur=${() => { if (text !== null) { onChange(parseAmount(text, currency) ?? 0); setText(null); } }} />`;
 }
 
-export const Field = ({ label, hint, children, class: cls }) => html`
-  <label class="field ${cls || ''}"><span class="label">${label}</span>${children}${hint && html`<span class="hint">${hint}</span>`}</label>`;
+// name: lets an error point at this field. check: a note that the value needs checking (e.g. read from a bill).
+export const Field = ({ label, hint, children, class: cls, name, check }) => html`
+  <label class="field ${cls || ''} ${check ? 'to-check' : ''}" data-field=${name}><span class="label">${label}${check && html` <span class="check-tag">Check</span>`}</span>${children}
+    ${check && html`<span class="hint check-note">${check}</span>`}${hint && html`<span class="hint">${hint}</span>`}</label>`;
 
 export function AccountSelect({ value, onChange, filter, placeholder = 'Account', ...rest }) {
   const groups = Object.entries(TYPES).map(([type, t]) => [t.label, state.company.accounts
@@ -158,15 +249,15 @@ export function AccountSelect({ value, onChange, filter, placeholder = 'Account'
   </select>`;
 }
 
+// The contact form lives in lists.js; it registers itself here so any contact box can open it.
+export const contactForm = { open: () => {} };
+
 export function ContactSelect({ value, onChange, ...rest }) {
   const list = [...state.company.contacts].sort((a, b) => a.name.localeCompare(b.name));
-  const pick = async (v, el) => {
+  const pick = (v, el) => {
     if (v !== '+') return onChange(v || null);
-    const name = prompt('New contact name');
-    if (!name?.trim()) { el.value = value || ''; return; } // cancelled: show the contact that is still chosen
-    const id = uid();
-    await update((c) => { c.contacts.push({ id, name: name.trim(), email: '', address: '' }); });
-    onChange(id);
+    el.value = value || '';                       // the box keeps showing the current contact while the form is open
+    contactForm.open((id) => onChange(id));
   };
   return html`<select ...${rest} value=${value || ''} onChange=${(e) => pick(e.target.value, e.target)}>
     <option value="">Contact</option>
@@ -186,19 +277,74 @@ export const CurrencySelect = ({ value, onChange, ...rest }) => html`
     ${CURRENCIES.map((c) => html`<option value=${c}>${c}</option>`)}
   </select>`;
 
-export function Modal({ title, onClose, wide, children }) {
-  useEffect(() => {
-    const on = (e) => e.key === 'Escape' && onClose();
+const openModals = [];
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+// dirty: the dialog holds unsaved input; a click outside is then ignored and closing asks first.
+export function Modal({ title, onClose, wide, children, dirty, question }) {
+  const box = useRef(null);
+  const live = useRef({ dirty, onClose });
+  live.current = { dirty, onClose };
+  // Layout effect: focus moves into the dialog before the first paint, never after the user has started typing.
+  useLayoutEffect(() => {
+    const me = {};
+    openModals.push(me);
+    const before = document.activeElement;
+    const first = box.current.querySelector('[data-autofocus]') || box.current.querySelector('.modal-body ' + FOCUSABLE.split(', ').join(', .modal-body ')) || box.current;
+    first.focus();
+    const tryClose = async () => {
+      if (live.current.dirty && !(await ask({ title: 'Discard what you entered?', yes: 'Discard', no: 'Keep editing', danger: true }))) return;
+      live.current.onClose();
+    };
+    box.current.tryClose = tryClose;
+    const on = (e) => {
+      if (openModals[openModals.length - 1] !== me) return;      // only the dialog on top answers the keyboard
+      if (e.key === 'Escape') { e.preventDefault(); tryClose(); return; }
+      if (e.key !== 'Tab') return;
+      const items = [...box.current.querySelectorAll(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+      if (!items.length) { e.preventDefault(); return; }
+      const firstEl = items[0], lastEl = items[items.length - 1];
+      if (!box.current.contains(document.activeElement)) { e.preventDefault(); firstEl.focus(); }
+      else if (e.shiftKey && document.activeElement === firstEl) { e.preventDefault(); lastEl.focus(); }
+      else if (!e.shiftKey && document.activeElement === lastEl) { e.preventDefault(); firstEl.focus(); }
+    };
     addEventListener('keydown', on);
-    return () => removeEventListener('keydown', on);
+    return () => {
+      removeEventListener('keydown', on);
+      openModals.splice(openModals.indexOf(me), 1);
+      if (before?.isConnected) before.focus();
+    };
   }, []);
-  return html`<div class="overlay" onMouseDown=${(e) => e.target === e.currentTarget && onClose()}>
-    <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-label=${title}>
-      <header><h2>${title}</h2><button class="icon" onClick=${onClose} aria-label="Close">×</button></header>
+  return html`<div class="overlay ${question ? 'over-all' : ''}" onMouseDown=${(e) => e.target === e.currentTarget && !dirty && onClose()}>
+    <div class="modal ${wide ? 'wide' : ''}" role=${question ? 'alertdialog' : 'dialog'} aria-modal="true" aria-label=${title} tabindex="-1" ref=${box}>
+      <header><h2>${title}</h2><button class="icon" onClick=${() => box.current.tryClose()} aria-label="Close">×</button></header>
       <div class="modal-body">${children}</div>
     </div>
   </div>`;
 }
+
+// A small menu of secondary actions. Closes when one is chosen, on Escape, or on a click elsewhere.
+export function Menu({ label, children }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e) => { if (!box.current?.contains(e.target)) setOpen(false); };
+    const key = (e) => { if (e.key === 'Escape') { setOpen(false); box.current?.querySelector('button')?.focus(); } };
+    addEventListener('mousedown', away);
+    addEventListener('keydown', key);
+    return () => { removeEventListener('mousedown', away); removeEventListener('keydown', key); };
+  }, [open]);
+  return html`<div class="menu" ref=${box}>
+    <button aria-haspopup="true" aria-expanded=${open} onClick=${() => setOpen(!open)}>${label}<span class="caret" aria-hidden="true">▾</span></button>
+    ${open && html`<div class="menu-list" onClick=${() => setOpen(false)}>${children}</div>`}
+  </div>`;
+}
+
+// The cell that opens a row: a real link or button, so lists work from the keyboard. The row itself still takes a mouse click.
+export const RowOpen = ({ href, onOpen, children }) => (href
+  ? html`<a class="row-open" href=${href} onClick=${(e) => e.stopPropagation()}>${children}</a>`
+  : html`<button type="button" class="row-open" onClick=${(e) => { e.stopPropagation(); onOpen(); }}>${children}</button>`);
 
 export const Empty = ({ children }) => html`<div class="empty">${children}</div>`;
 
