@@ -184,7 +184,7 @@ function App() {
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable;
       const dialog = [...document.querySelectorAll('.overlay')].pop();
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        const btn = dialog ? dialog.querySelector('.modal-foot button.primary') : document.querySelector('.page-head button.primary');
+        const btn = dialog ? dialog.querySelector('.modal-foot button.primary') : document.querySelector('.page-head [data-save]') || document.querySelector('.page-head button.primary');
         if (btn) { e.preventDefault(); document.activeElement?.blur?.(); btn.click(); }
         return;
       }

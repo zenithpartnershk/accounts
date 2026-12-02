@@ -270,7 +270,7 @@ export function InvoiceEditor({ kind, id }) {
         ${approved && kind === 'sale' && html`<button onClick=${email} title=${canSendMail() ? '' : 'Connect Google with email on in Settings'}>Email${doc.sentAt ? ' again' : ''}</button>`}
         <button onClick=${copy}>Copy</button>
       <//>`}
-      ${!readOnly && doc.status === 'draft' && html`<button onClick=${() => save('draft')}>Save draft</button>`}
+      ${!readOnly && doc.status === 'draft' && html`<button data-save onClick=${() => save('draft')}>Save draft</button>`}
       ${!readOnly && html`<button class="primary" onClick=${() => save('approved')}>${doc.status === 'approved' ? 'Save' : 'Approve'}</button>`}`}>
     ${doc.readInfo && doc.status === 'draft' && html`<div class="banner read">
       <div><strong>Read from ${doc.readInfo.fileName || 'a file'} ${doc.readInfo.reader === 'claude' ? 'by Claude' : 'on this device'}. Check every field against the bill before approving.</strong>
@@ -475,8 +475,9 @@ export function RepeatingEditor({ id }) {
       const i = co.recurring.findIndex((x) => x.id === next.id);
       if (i >= 0) co.recurring[i] = next; else co.recurring.push(next);
     });
-    saved();
+    kept.current = JSON.stringify(r);
     await housekeeping(); // anything already due is created now, at the day's rate, and emailed if set to
+    saved();
     go('repeating');
   }, 'Saved');
 

@@ -841,6 +841,200 @@ try {
     assert.equal(dr, cr);
   });
 
+  // ============ UI review: keyboard, dialogs, unsaved work, undo, errors ============
+  await step('Lists open from the keyboard, and Ctrl+S saves the open form', async () => {
+    await go('sales');
+    await page.getByRole('button', { name: /^Draft/ }).click();
+    const link = page.locator('table.grid .row-open').first();
+    await link.focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.lines-table').waitFor();
+    const desc = line(0).locator('input').nth(0);
+    await desc.focus();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' (edited by keyboard)');
+    await page.keyboard.press('Control+s');
+    await toast('Saved');
+    await page.reload();
+    await page.locator('.lines-table').waitFor();
+    assert.match(await line(0).locator('input').nth(0).inputValue(), /\(edited by keyboard\)$/);
+    assert.equal(await line(0).locator('input').nth(1).getAttribute('aria-label'), 'Line 1 quantity'); // boxes are named for screen readers
+    assert.match(await page.title(), /Invoices · UAT Co · Zenith Accounts/);
+  });
+
+  await step('Dialogs hold focus, give it back, and protect what was typed', async () => {
+    await go('contacts');
+    const opener = page.locator('.page-head').getByRole('button', { name: 'New contact' });
+    await opener.focus();
+    await page.keyboard.press('Enter');
+    const dlg = page.getByRole('dialog', { name: 'New contact' });
+    await dlg.waitFor();
+    assert.equal(await dlg.getAttribute('aria-modal'), 'true');
+    const inside = () => page.evaluate(() => !!document.activeElement.closest('.modal'));
+    assert.ok(await inside(), 'focus starts inside');
+    for (let i = 0; i < 14; i++) { await page.keyboard.press('Tab'); assert.ok(await inside(), `Tab ${i + 1} left the dialog`); }
+    for (let i = 0; i < 4; i++) { await page.keyboard.press('Shift+Tab'); assert.ok(await inside(), 'Shift+Tab left the dialog'); }
+    await page.keyboard.press('Escape');                                   // nothing typed: closes at once
+    await dlg.waitFor({ state: 'detached' });
+    assert.ok(await opener.evaluate((el) => el === document.activeElement), 'focus returns to the button that opened it');
+    await page.keyboard.press('Enter');
+    await dlg.waitFor();
+    await page.keyboard.type('Half Typed');
+    await page.mouse.click(5, 300);                                        // a click outside no longer throws the entry away
+    assert.ok(await dlg.isVisible());
+    await page.keyboard.press('Escape');
+    assert.match(await answer('Keep editing'), /Discard what you entered/);
+    assert.ok(await dlg.isVisible());
+    await page.keyboard.press('Escape');
+    await answer('Discard');
+    await dlg.waitFor({ state: 'detached' });
+    assert.equal(await page.locator('tr', { hasText: 'Half Typed' }).count(), 0);
+  });
+
+  await step('Leaving unsaved work asks first; an untouched form does not', async () => {
+    await go('sales/new');
+    await page.goto(url + '#/contacts');                                   // untouched: no question
+    await page.waitForFunction(() => document.body.dataset.route === '#/contacts');
+    assert.equal(await page.getByRole('alertdialog').count(), 0);
+    await go('sales/new');
+    await line(0).locator('input').nth(0).fill('Keep me');
+    await page.goto(url + '#/contacts');
+    assert.match(await answer('Stay'), /have not been saved/);
+    assert.equal(await page.evaluate(() => location.hash), '#/sales/new');
+    assert.equal(await line(0).locator('input').nth(0).inputValue(), 'Keep me');
+    await page.goto(url + '#/contacts');
+    await answer('Leave');
+    await page.getByRole('heading', { name: 'Contacts' }).waitFor();
+  });
+
+  await step('Delete is immediate and Undo puts everything back', async () => {
+    await go('contacts');
+    await page.locator('.page-head').getByRole('button', { name: 'New contact' }).click();
+    await field('Name', dialog()).fill('Temp Person');
+    await field('Email', dialog()).fill('temp@example.com');
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await page.locator('tr', { hasText: 'Temp Person' }).click();
+    await dialog().getByRole('button', { name: 'Delete' }).click();
+    await page.locator('tr', { hasText: 'Temp Person' }).waitFor({ state: 'detached' });
+    await page.locator('.toast.undo', { hasText: 'Contact "Temp Person" deleted' }).getByRole('button', { name: 'Undo' }).click();
+    await page.locator('tr', { hasText: 'Temp Person' }).getByText('temp@example.com').waitFor();
+    assert.equal(await page.locator('.toast.undo').count(), 0);
+  });
+
+  await step('A failed save points at the field and the message stays until dismissed', async () => {
+    await go('sales/new');
+    await fillLine(0, { desc: 'x', price: '5' });
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await errorToast('Pick a contact');
+    assert.ok(await field('To').evaluate((el) => el === document.activeElement && el.getAttribute('aria-invalid') === 'true'));
+    await page.waitForTimeout(4200);                                        // confirmations fade by now; errors do not
+    assert.ok(await page.locator('.toast.error', { hasText: 'Pick a contact' }).isVisible());
+    assert.equal(await page.locator('[role=alert] .toast.error').count(), 1); // announced as an alert
+    await field('To').selectOption({ label: 'Client One' });
+    assert.equal(await field('To').getAttribute('aria-invalid'), null);
+    await page.getByRole('button', { name: 'Approve' }).click();
+    await errorToast('Every line needs an account');
+    assert.ok(await line(0).locator('select').first().evaluate((el) => el === document.activeElement));
+    await page.locator('.toast.error').getByRole('button', { name: 'Dismiss message' }).click();
+    assert.equal(await page.locator('.toast.error').count(), 0);
+    await go('dashboard');
+  });
+
+  // ============ UI review: phone, dark mode, text size ============
+  await step('On a phone every control is at least 44px, and the bottom bar reaches every page', async () => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    const small = [];
+    for (const p of ['dashboard', 'sales', 'sales/new', 'bills', 'bank', 'contacts', 'repeating', 'reports/pnl', 'settings']) {
+      await go(p);
+      const found = await page.evaluate(() => [...document.querySelectorAll('button, a.row-open, .phone-bar a, .menu-page a, select, textarea, input:not([type=hidden]):not([type=file]):not([type=checkbox]), label.check, label.button')]
+        .filter((el) => el.offsetParent !== null && !el.closest('.toasts'))
+        .map((el) => ({ el, r: el.getBoundingClientRect() })).filter(({ el, r }) => r.height < 43.5 || (el.tagName === 'BUTTON' && r.width < 43.5))
+        .map(({ el, r }) => `${el.tagName.toLowerCase()}.${el.className || ''} "${(el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 20)}" ${Math.round(r.width)}x${Math.round(r.height)}`));
+      for (const f of [...new Set(found)]) small.push(`${p}: ${f}`);
+    }
+    assert.deepEqual(small, []);
+    await go('dashboard');
+    assert.ok(await page.locator('.phone-bar').isVisible());
+    assert.ok(!(await page.locator('.side .nav').isVisible()));
+    await page.locator('.phone-bar').getByRole('link', { name: 'More' }).click();
+    await page.locator('.menu-page').getByRole('link', { name: 'Journals' }).click();
+    await page.getByRole('heading', { name: 'Manual journals' }).waitFor();
+    await page.locator('.phone-bar').getByRole('link', { name: 'Bank' }).click();
+    await page.getByRole('heading', { name: 'Bank accounts' }).waitFor();
+    await page.setViewportSize({ width: 1280, height: 900 });
+  });
+
+  // Contrast of every visible piece of text against what is behind it, as rendered.
+  const contrastProblems = () => page.evaluate(() => {
+    const parse = (c) => {
+      let m = /^rgba?\(([^)]+)\)/.exec(c);
+      if (m) { const p = m[1].split(/[ ,/]+/).map(Number); return [p[0], p[1], p[2], p[3] ?? 1]; }
+      m = /^color\(srgb ([^)]+)\)/.exec(c);
+      if (m) { const p = m[1].split(/[ /]+/).map(Number); return [p[0] * 255, p[1] * 255, p[2] * 255, p[3] ?? 1]; }
+      return [0, 0, 0, 0];
+    };
+    const over = (top, under) => [0, 1, 2].map((i) => top[i] * top[3] + under[i] * (1 - top[3])).concat(1);
+    const bgOf = (el) => {
+      const stack = [];
+      for (let n = el; n; n = n.parentElement) { const b = parse(getComputedStyle(n).backgroundColor); if (b[3] > 0) stack.push(b); if (b[3] === 1) break; }
+      let out = [255, 255, 255, 1];
+      for (const b of stack.reverse()) out = over(b, out);
+      return out;
+    };
+    const lum = (c) => { const [r, g, b] = c.slice(0, 3).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+    const bad = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      const el = t.parentElement;
+      if (!t.nodeValue.trim() || !el || el.offsetParent === null || el.closest('.toasts, svg, option, .sheet')) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || +cs.opacity < 1 || el.closest('[disabled], [aria-busy]')) continue;
+      const bg = bgOf(el), fg = over(parse(cs.color), bg);
+      const a = lum(fg), b = lum(bg), ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      const px = parseFloat(cs.fontSize), large = px >= 24 || (px >= 18.66 && +cs.fontWeight >= 700);
+      if (ratio < (large ? 3 : 4.5) - 0.05) bad.push(`"${t.nodeValue.trim().slice(0, 24)}" ${ratio.toFixed(2)}:1 (${el.tagName.toLowerCase()}.${el.className})`);
+    }
+    return [...new Set(bad)];
+  });
+  const LOOK = ['dashboard', 'sales', 'bills', 'bank', 'contacts', 'repeating', 'reports/pnl', 'reports/receivables', 'accounts', 'journals', 'settings'];
+
+  await step('Light theme: all text meets contrast', async () => {
+    const bad = [];
+    for (const p of LOOK) { await go(p); for (const b of await contrastProblems()) bad.push(`${p}: ${b}`); }
+    await go('sales'); await page.locator('table.grid tbody tr').first().click(); await page.locator('.lines-table').waitFor();
+    for (const b of await contrastProblems()) bad.push(`invoice: ${b}`);
+    assert.deepEqual(bad, []);
+  });
+
+  await step('Dark theme follows the device, all text meets contrast, and invoices stay white', async () => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await go('dashboard');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(25, 33, 37)');
+    const bad = [];
+    for (const p of LOOK) { await go(p); for (const b of await contrastProblems()) bad.push(`${p}: ${b}`); }
+    await go('sales'); await page.locator('table.grid tbody tr', { hasText: inv1 }).click(); await page.locator('.lines-table').waitFor();
+    for (const b of await contrastProblems()) bad.push(`invoice: ${b}`);
+    if (shots) await page.screenshot({ path: `${shots}/dark-invoice.png`, fullPage: true });
+    await more('Print / PDF');
+    assert.equal(await page.locator('.sheet').evaluate((el) => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
+    assert.equal(await page.locator('.sheet').evaluate((el) => getComputedStyle(el).color), 'rgb(25, 33, 37)');
+    if (shots) { await go('dashboard'); await page.screenshot({ path: `${shots}/dark-dashboard.png`, fullPage: true }); await go('settings'); await page.screenshot({ path: `${shots}/dark-settings.png` }); }
+    await page.emulateMedia({ colorScheme: 'light' });
+    assert.deepEqual(bad, []);
+  });
+
+  await step('Text follows a larger browser font size without breaking the layout', async () => {
+    await go('dashboard');
+    const before = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.tile-name')).fontSize));
+    await page.addStyleTag({ content: 'html { font-size: 150% !important; }' });
+    const after = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.tile-name')).fontSize));
+    assert.ok(Math.abs(after / before - 1.5) < 0.02, `scaled ${before} -> ${after}`);
+    assert.ok(before >= 11, 'smallest label is at least 11px');
+    for (const p of ['dashboard', 'sales/new', 'settings']) { await go(p); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `${p} overflows`); }
+    await page.reload();
+    await page.locator('.page h1').first().waitFor();
+  });
+
   await step('No sideways scroll on any main page at phone width', async () => {
     await page.setViewportSize({ width: 390, height: 800 });
     for (const p of ['dashboard', 'sales', 'sales/new', 'bills', 'repeating', 'bank', 'contacts', 'reports', 'reports/pnl', 'reports/receivables', 'accounts', 'journals', 'settings']) {

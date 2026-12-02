@@ -22,12 +22,21 @@ export function useStore() {
 const parseHash = () => (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/').map(decodeURIComponent);
 
 // Unsaved work. A form calls useDirty(true) while it holds changes; leaving the page then asks first.
-const guard = { dirty: false, at: location.hash, reverting: false };
+// The answer is read at the moment of leaving from the form's latest render, so even a change made an instant ago counts.
+const guard = { probe: null, at: location.hash, reverting: false, get dirty() { return !!this.probe?.(); }, set dirty(v) { if (!v) this.cleared?.(); } };
 export function useDirty(isDirty) {
-  useEffect(() => { guard.dirty = !!isDirty; return () => { guard.dirty = false; }; }, [!!isDirty]);
+  const now = useRef(false);
+  now.current = !!isDirty;
+  useLayoutEffect(() => {
+    const probe = () => now.current;
+    guard.probe = probe;
+    guard.cleared = () => { now.current = false; };
+    return () => { if (guard.probe === probe) { guard.probe = null; guard.cleared = null; } };
+  }, []);
 }
 // Call straight after a successful save, before moving on, so the move is not questioned.
-export const saved = () => { guard.dirty = false; };
+// The move that follows a save is let through even if the form redraws in between.
+export const saved = () => { guard.dirty = false; guard.passUntil = Date.now() + 1500; };
 addEventListener('beforeunload', (e) => { if (guard.dirty) { e.preventDefault(); e.returnValue = ''; } });
 
 export function useRoute() {
@@ -35,7 +44,7 @@ export function useRoute() {
   useEffect(() => {
     const on = async () => {
       if (guard.reverting) { guard.reverting = false; return; }
-      if (guard.dirty && location.hash !== guard.at) {
+      if (guard.dirty && location.hash !== guard.at && !(Date.now() < (guard.passUntil || 0))) {
         const target = location.hash;
         guard.reverting = true;
         location.hash = guard.at;                 // stay put while the question is open
@@ -136,7 +145,7 @@ export function Toasts() {
   const timer = useRef(null);
   useEffect(() => {
     pushToast = (t) => {
-      if (t.kind === 'error') { setErrors((l) => [...l.slice(-2), t]); return; }
+      if (t.kind === 'error') { setErrors([t]); return; }   // the newest problem replaces the last one
       if (t.kind === 'clear') { setErrors([]); return; }
       setErrors([]);
       setOk(t);
