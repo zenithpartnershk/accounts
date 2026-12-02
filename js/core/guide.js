@@ -5,7 +5,7 @@ ZENITH ACCOUNTS: HOW THE APP WORKS
 
 Basics
 - It is a bookkeeping app that runs in the browser. There is no server. Each company is one file, kept in this browser and, if Google Drive is connected, in a "Zenith Accounts" folder in the user's Drive.
-- The left rail has: Dashboard, Invoices, Bills, Repeating, Bank, Contacts, Reports, Accounts, Journals, Settings. The company name at the top of the rail switches company. The line at the bottom of the rail shows whether data is saved to Drive.
+- The left rail has: Dashboard; Sales (Invoices, Repeating); Purchases (Bills); Banking (Bank); Contacts; Reports; Accounting (Accounts, Journals); Settings. On a phone a bar at the bottom has Home, Invoices, Bills, Bank and More; More lists the rest. The company name at the top of the rail switches company. The line at the bottom of the rail shows whether data is saved to Drive.
 - Documents are Draft until approved. Only approved documents count in the books. An approved document can be edited, voided, or copied. A draft can be deleted.
 
 Dashboard
@@ -14,6 +14,17 @@ Dashboard
 - "Cash expected" and "Who owes you" are always as at today; the switch does not change them.
 - Hover or tab to a bar for its figure. "Show figures" under a chart lists the numbers. A chart's title opens the matching report or page.
 
+Saving, undo and shortcuts
+- The page title and its buttons stay at the top while scrolling, so Save is always in reach.
+- Leaving a form with changes that are not saved asks "Leave without saving?" first. Closing the browser tab with unsaved changes brings up the browser's own warning.
+- Deleting something (a draft, contact, account, payment, bank line, journal) happens at once and an Undo bar shows for 8 seconds. Undo puts the books back exactly as they were. Making another change removes the Undo.
+- Void, sending an email and removing a company cannot be undone, so the app asks first.
+- If a save fails, the message stays until dismissed and the field at fault is marked and focused.
+- Settings saves everything on the page with one Save settings button, including the Google client ID and the Anthropic key. "Unsaved changes" shows beside it until saved.
+- Keyboard: Ctrl+S (Cmd+S on a Mac) saves the open form; on a draft it saves the draft and does not approve. "/" jumps to the search box on a list. "n" starts a new item on a list page. Every list row can be reached with Tab and opened with Enter.
+- A new company shows a Getting started list on the Dashboard (bank account, address and logo, tax rates, first invoice, Google Drive). Items tick themselves off; "Hide this list" removes it. The charts appear once there are entries.
+- The app follows the device's light or dark setting. Printed and emailed invoices are always on white.
+
 Companies
 - Companies page: create a company (name, home currency, financial year start month), open one, remove one from this device, open one stored in Drive, or open a backup file. Home currency cannot be changed later.
 - Settings > Backup > Export downloads the whole company as one file.
@@ -21,7 +32,7 @@ Companies
 Invoices (money customers owe)
 - Invoices > New invoice. Pick the contact (or "+ New contact" in the list), date, due date, currency, then add lines: description, quantity, unit price, account (usually a revenue account such as 4000 Sales) and tax rate if the company has tax rates.
 - Save draft keeps it out of the books. Approve posts it and gives it the next invoice number.
-- Print / PDF opens a clean invoice page; use the browser's print dialog and choose "Save as PDF".
+- Print / PDF, Email and Copy are under the More button at the top of a document. Print / PDF opens a clean invoice page; use the browser's print dialog and choose "Save as PDF".
 - Email sends the invoice from the user's Gmail. This needs Settings > "Connect Drive and allow sending email", and the contact needs an email address.
 - Record payment: on an approved invoice, choose the bank account, date and amount. Part payments are allowed.
 - Credit notes: Invoices > New credit note. To use one against an invoice, open the invoice and press Apply credit. To refund it, open the credit note and press Record refund.

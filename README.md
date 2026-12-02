@@ -45,9 +45,15 @@ node tests/e2e/smoke.mjs
 node tests/e2e/uat.mjs
 ```
 
-The first runs the accounting, sync, email, bill-reading and helper logic in Node, including one regression test per bug found so far. The second drives one long everyday flow in a headless browser. The third is the acceptance run: 46 named steps across every feature area, with stand-ins for Google Drive, Gmail and the rate service, reporting each step as PASS or FAIL. Both browser runs need Playwright.
+The first runs the accounting, sync, email, bill-reading and helper logic in Node, including one regression test per bug found so far. The second drives one long everyday flow in a headless browser. The third is the acceptance run: 55 named steps across every feature area, with stand-ins for Google Drive, Gmail and the rate service, reporting each step as PASS or FAIL. Both browser runs need Playwright.
 
 ## Things to know
+
+- Deletes can be undone for 8 seconds from the bar at the foot of the page. Void, email and removing a company ask first.
+- Leaving a form with unsaved changes asks first.
+- Shortcuts: Ctrl/Cmd+S saves the open form, `/` goes to search, `n` starts a new item on a list page. Every list and dialog works by keyboard.
+- Light or dark follows the device setting. Invoices print and email on white.
+- On a phone, navigation is a bar at the bottom.
 
 - **No server means no background work.** Repeating invoices are created, and their emails sent, when you open the company on or after the due date. Nothing happens while the app is closed.
 - **Exchange rates are daily reference rates** (European Central Bank, with a second source for currencies it lacks). They are not your bank's rate; you can type over any rate.

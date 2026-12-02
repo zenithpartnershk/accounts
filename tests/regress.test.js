@@ -290,3 +290,22 @@ test('checks and helper: credit notes are not late invoices; foreign bank wordin
   assert.equal(runTool('get_document', { contact: 'acme', on: '2026-11-05' }, x).documents[0].type, 'bill');
   assert.equal(runTool('list_documents', { kind: 'invoice', state: 'owing' }, x).rows.length, 2);
 });
+
+// A failed check names the input it is about, so the screen can focus and mark it.
+test('validation errors name the field at fault', async () => {
+  const { validateInvoice, validateBankTxn, validateJournal, validateTransfer } = await import('../js/core/validate.js');
+  const { newCompany } = await import('../js/store/schema.js');
+  const c = newCompany({ name: 'F', baseCurrency: 'HKD' });
+  const acc = c.accounts[0].id;
+  const field = (fn) => { try { fn(); } catch (e) { return e.field; } return 'no error'; };
+  const inv = { status: 'approved', date: '2026-12-01', contactId: 'x', rate: '1', lines: [{ accountId: acc, qty: '1', price: '1' }] };
+  assert.equal(field(() => validateInvoice(c, { ...inv, date: '' })), 'date');
+  assert.equal(field(() => validateInvoice(c, { ...inv, contactId: '' })), 'contact');
+  assert.equal(field(() => validateInvoice(c, { ...inv, rate: '0' })), 'rate');
+  assert.equal(field(() => validateInvoice(c, { ...inv, lines: [] })), 'lines');
+  assert.equal(field(() => validateInvoice(c, { ...inv, lines: [{ accountId: 'gone' }] })), 'lines');
+  assert.equal(field(() => validateBankTxn(c, { date: '2026-12-01', rate: '1', lines: inv.lines })), 'bank');
+  assert.equal(field(() => validateJournal(c, { date: '2026-12-01', lines: [{ accountId: acc, debit: 5 }, { accountId: acc, credit: 4 }] })), 'lines');
+  assert.equal(field(() => validateTransfer(c, { date: '2026-12-01', fromAccountId: 'a', toAccountId: 'a' })), 'toAccount');
+  assert.equal(field(() => validateTransfer(c, { date: '2026-12-01', fromAccountId: 'a', toAccountId: 'b', fromAmount: 0 })), 'amount');
+});
