@@ -31,7 +31,7 @@ export async function askHelper(history, { screen, books = null, onText = () => 
     content: i === all.length - 1 && screen ? `${t.text}\n\n(I am on the ${screen} page.)` : t.text,
   }));
   const request = {
-    model: 'claude-opus-5-5',
+    model: 'claude-sonnet-5-5',
     max_tokens: 16000,
     output_config: { effort: books ? 'medium' : 'low' }, // quick how-to answers; more care when reviewing books
     betas: ['server-side-fallback-2026-07-01'],

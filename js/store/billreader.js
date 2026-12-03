@@ -36,7 +36,7 @@ async function readWithClaude(file, company) {
     : { type: 'image', source: { type: 'base64', media_type: file.type, data } };
   try {
     const res = await client.beta.messages.parse({
-      model: 'claude-opus-5-5',
+      model: 'claude-sonnet-5-5',
       max_tokens: 16000,
       // If a safety check declines the request, let the API retry it on its default fallback model.
       betas: ['server-side-fallback-2026-07-01'],

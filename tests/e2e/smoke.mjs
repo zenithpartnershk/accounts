@@ -246,7 +246,7 @@ try {
     const extraction = { supplierName: 'ACME CLOUD LIMITED', billNumber: 'AC-20555', date: '2026-11-28', dueDate: '2026-12-28', currency: 'USD', taxMode: 'none',
       lines: [{ description: 'Hosting', quantity: '1', unitPrice: '80.00', accountCode: '6350', taxRateName: '' }, { description: 'Support hours', quantity: '2', unitPrice: '35.00', accountCode: '6100', taxRateName: '' }],
       total: '150.00', tax: '', unsure: [], notes: '' };
-    return route.fulfill({ contentType: 'application/json', headers: cors, body: JSON.stringify({ id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-opus-5-5',
+    return route.fulfill({ contentType: 'application/json', headers: cors, body: JSON.stringify({ id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5',
       content: [{ type: 'text', text: JSON.stringify(extraction) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } }) });
   });
   await page.goto(url + '#/settings');
@@ -260,7 +260,7 @@ try {
   assert.equal(claudeCalls.length, 1);
   const sent = claudeCalls[0];
   assert.ok(sent.url.includes('/v1/messages'));
-  assert.equal(sent.body.model, 'claude-opus-5-5');
+  assert.equal(sent.body.model, 'claude-sonnet-5-5');
   assert.equal(sent.body.fallbacks, 'default');
   assert.match(sent.headers['anthropic-beta'], /server-side-fallback-2026-07-01/);
   assert.equal(sent.headers.authorization, 'Bearer sk-ant-test-key'); // this SDK version sends the key as a bearer token
@@ -291,7 +291,7 @@ try {
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     helpCalls.push(req.postDataJSON());
     const ev = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
-    const body = ev('message_start', { message: { id: 'msg_2', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 } } })
+    const body = ev('message_start', { message: { id: 'msg_2', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 } } })
       + ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
       + ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '1. Open Repeating.\n' } })
       + ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '2. Press New repeating invoice.' } })
@@ -306,7 +306,7 @@ try {
   await page.locator('.msg.assistant .said', { hasText: '2. Press New repeating invoice.' }).waitFor();
   assert.equal(await page.locator('.msg.assistant .said').innerText(), '1. Open Repeating.\n2. Press New repeating invoice.');
   const h = helpCalls[0];
-  assert.equal(h.model, 'claude-opus-5-5');
+  assert.equal(h.model, 'claude-sonnet-5-5');
   assert.equal(h.stream, true);
   assert.ok(h.system[0].text.includes('ZENITH ACCOUNTS: HOW THE APP WORKS'));
   assert.deepEqual(h.system[0].cache_control, { type: 'ephemeral' });
@@ -329,7 +329,7 @@ try {
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     bookCalls.push(req.postDataJSON());
     const ev = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
-    const start = ev('message_start', { message: { id: 'msg_' + bookCalls.length, type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 } } });
+    const start = ev('message_start', { message: { id: 'msg_' + bookCalls.length, type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 } } });
     const body = bookCalls.length === 1
       ? start + ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }) + ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Let me look.' } }) + ev('content_block_stop', { index: 0 })
         + ev('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'toolu_1', name: 'run_checks', input: {} } }) + ev('content_block_delta', { index: 1, delta: { type: 'input_json_delta', partial_json: '{}' } }) + ev('content_block_stop', { index: 1 })
