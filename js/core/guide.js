@@ -83,7 +83,7 @@ Settings
 - Company details, logo, financial year start, payment terms, invoice numbering.
 - Lock date: nothing dated on or before it can be added, changed or deleted. Set it after closing a period.
 - Invoice email subject and message, with words in [brackets] filled in.
-- Google client ID and Drive / Gmail connection (setup steps are in docs/SETUP.md in the project).
+- Google client ID and Drive / Gmail connection (setup steps are in docs/SETUP.md in the project). The client ID can also be pasted on the Companies page, so a new device needs no company first.
 - Anthropic API key, used for reading uploaded bills and for this helper. It is stored in this browser only.
 
 This helper

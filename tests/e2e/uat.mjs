@@ -1044,6 +1044,24 @@ try {
     }
     await page.setViewportSize({ width: 1280, height: 900 });
   });
+
+  await step('New device: client ID is pasted on the Companies page, then the company opens from Drive', async () => {
+    await go('companies');
+    await page.locator('tr', { hasText: 'UAT Co' }).getByRole('button', { name: 'Remove' }).click();
+    await answer('Remove');
+    await page.evaluate(() => localStorage.clear()); // as if this browser had never seen the app
+    await page.goto(url + '#/companies');
+    await page.reload();
+    await page.locator('.page h1').first().waitFor();
+    assert.match(await page.locator('.card', { hasText: 'Google Drive' }).innerText(), /Not set up/);
+    await field('Google client ID').fill('test-client.apps.googleusercontent.com');
+    await page.getByRole('button', { name: 'Save client ID' }).click();
+    await page.getByRole('button', { name: 'Connect Google Drive' }).click();
+    const row = page.locator('tr', { hasText: 'UAT Co' });
+    await row.getByRole('button', { name: 'Open' }).click();
+    await page.waitForFunction(() => document.body.dataset.route === '#/dashboard');
+    assert.match(await page.locator('.page h1').first().innerText(), /UAT Co/);
+  });
 } finally {
   const failed = results.filter((r) => !r.ok);
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.ok ? '' : '\n      ' + r.why}`);

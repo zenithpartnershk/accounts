@@ -31,7 +31,7 @@ About ten minutes, in the Google account whose Drive you want to use.
 
 Then either:
 
-- paste it in the app under **Settings → Google Drive and Gmail** (stored in that browser only), or
+- paste it in the app, on the **Companies** page under Google Drive (or later under **Settings → Google Drive and Gmail**). It is stored in that browser only, or
 - put it in `js/config.js` and redeploy, so every device has it.
 
 A client ID is public, not a secret. There is no client secret anywhere in this app.
@@ -77,4 +77,4 @@ Nothing to set up. Rates come from free public services and are saved in the bro
 
 ## Moving to a new device
 
-Open the app, connect Google Drive, and the Companies page lists what is in Drive. Press **Open**.
+Open the app. On the Companies page paste the Google client ID under Google Drive and press **Save client ID**, then **Connect Google Drive**. The page then lists what is in Drive. Press **Open**. You do not need to create a company first.

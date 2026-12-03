@@ -15,6 +15,7 @@ export function Companies() {
   const s = useStore();
   const [form, setForm] = useState({ name: '', baseCurrency: 'HKD', fyStartMonth: 1 });
   const [remote, setRemote] = useState(null);
+  const [cid, setCid] = useState(clientId());
   useEffect(() => { if (driveOn(s)) listRemote().then(setRemote).catch(() => setRemote([])); }, [s.drive === 'off' || s.drive === 'signed-out']);
 
   const create = () => act(async () => {
@@ -56,7 +57,11 @@ export function Companies() {
     </div>
     <div class="card">
       <h3>Google Drive</h3>
-      ${s.drive === 'off' && html`<p class="muted">Not set up. Paste a Google client ID in Settings (see docs/SETUP.md) to keep your books in Drive. Until then, data stays in this browser: use Export to back up.</p>`}
+      ${s.drive === 'off' && html`<p class="muted">Not set up. Paste your Google client ID below (steps in docs/SETUP.md) to keep your books in Drive. Until then, data stays in this browser: use Export to back up.</p>`}
+      <div class="form-grid">
+        <${Field} label="Google client ID" class="wide" hint="Kept in this browser, for all companies. It is public, not a secret."><input value=${cid} placeholder="1234-abc.apps.googleusercontent.com" onInput=${(e) => setCid(e.target.value)} /><//>
+        <div class="form-end"><button disabled=${cid.trim() === clientId()} onClick=${() => act(async () => { setClientId(cid); }, 'Client ID saved')}>Save client ID</button></div>
+      </div>
       ${s.drive === 'signed-out' && html`<p>Not connected. <button class="primary" onClick=${() => act(() => connectDrive())}>Connect Google Drive</button></p>`}
       ${driveOn(s) && html`<p>Connected. Companies save to the <strong>Zenith Accounts</strong> folder in your Drive.</p>
         ${onlyRemote.length > 0 && html`<table class="grid"><thead><tr><th>In Drive, not on this device</th><th>Changed</th><th></th></tr></thead>
