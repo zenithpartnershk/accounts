@@ -47,6 +47,7 @@ Bills (money owed to suppliers)
 
 Repeating invoices (retainers)
 - Repeating > New repeating invoice. Set how often (every N weeks, months or years), the next invoice date, an optional end date, and whether each one is created as a Draft or Approved.
+- Each repeating invoice shows a Sample email: at the foot of its page, and under the Sample email button in the list. It is built by the same code as the real email, using the wording in Settings, Invoice email. A Check line names problems before anything is sent: no email address on the contact, text in [brackets] that did not fill in (usually a typo such as [Months]), a zero total, or no payment details. The invoice number and the day's exchange rate are filled in when the real invoice is created.
 - "[Month]" and "[Year]" typed in a description or reference become the invoice's month and year, for example "Retainer [Month] [Year]".
 - Tick "Email each invoice" (only when created as Approved) to send it from Gmail when it is created.
 - Important: there is no server, so repeating invoices are created, and emailed, the next time the company is opened on or after the due date. Invoices more than seven days old by then are not emailed automatically; the Dashboard shows them with a Send now button.

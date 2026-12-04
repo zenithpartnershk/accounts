@@ -1,4 +1,6 @@
 import { addDays } from './reports.js';
+import { analyse } from './posting.js';
+import { invoiceEmail, fillEmail, DEFAULT_EMAIL } from './email.js';
 
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -89,4 +91,29 @@ export function runRecurring(company, today, uid, rateFor = () => undefined) {
     }
   }
   return made;
+}
+
+// The email a repeating invoice would send next, built by the same code that builds the real one, so
+// what you see is what goes out. Nothing is saved: it works on a throwaway copy. The invoice number and
+// the day's exchange rate are filled in at the moment the real invoice is created.
+// Returns null when there is nothing to send (a bill, or no valid next date).
+export function previewRecurring(company, r) {
+  if (r.template.kind !== 'sale' || !/^\d{4}-\d{2}-\d{2}$/.test(r.nextDate || '')) return null;
+  const rule = { ...structuredClone(r), active: true, createAs: 'approved', autoEmail: true, endDate: r.nextDate };
+  const sandbox = { ...company, settings: { ...company.settings, lockDate: null }, invoices: [], recurring: [rule] };
+  if (runRecurring(sandbox, rule.nextDate, () => 'preview') < 1) return null;
+  const inv = sandbox.invoices[0];
+  const d = analyse(sandbox).docs.get(inv.id);
+  const email = invoiceEmail(sandbox, d);
+  const tpl = { ...DEFAULT_EMAIL, ...(company.settings.email || {}) };
+  // Text in [brackets] that was not filled in is almost always a typo such as [Contacts].
+  const left = [...new Set([email.subject, fillEmail(tpl.body, sandbox, d), inv.reference, ...inv.lines.map((l) => l.description)]
+    .flatMap((t) => String(t || '').match(/\[[a-z ]+\]/gi) || []))];
+  const notes = [];
+  if (!email.to) notes.push('This contact has no email address. Add one in Contacts.');
+  if (left.length) notes.push(`Text in brackets was not filled in: ${left.join(' ')}. Check the spelling in this invoice or in Settings, Invoice email.`);
+  if (d.totals.total <= 0) notes.push('The total is zero or less.');
+  if (!inv.paymentDetails) notes.push('No payment details will show on the invoice.');
+  if (!email.html.includes('cid:logo') && company.settings.logo) notes.push('The logo could not be attached.');
+  return { inv, d, email, notes, logo: company.settings.logo || '' };
 }

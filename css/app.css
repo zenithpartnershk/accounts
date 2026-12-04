@@ -475,3 +475,12 @@ button.link, .row-open { min-height: 0; }
   .phone-bar { display: none !important; }
   .page-head { position: static; }
 }
+
+/* Sample of a repeating invoice's email. The email itself is always on white, as a client sees it. */
+.mail-head { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-4); margin: 0 0 var(--space-3); }
+.mail-head dt { color: var(--muted); font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; padding-top: 0.2em; }
+.mail-head dd { margin: 0; overflow-wrap: anywhere; }
+.email-sample { background: #fff; color: #192125; border: 2px solid var(--color-text); padding: var(--space-6); overflow-x: auto; }
+.mail-notes { margin: 0 0 var(--space-3); padding: var(--space-3) var(--space-4) var(--space-3) var(--space-6); border-left: 4px solid var(--danger); background: var(--color-surface); }
+.mail-ok { margin: 0 0 var(--space-3); padding: var(--space-3) var(--space-4); border-left: 4px solid var(--color-accent-600, #0097a7); background: var(--color-surface); }
+.alert-text { color: var(--danger); font-weight: 700; }

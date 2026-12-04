@@ -800,6 +800,29 @@ try {
     await errorToast('no email address');
   });
 
+  await step('Repeating invoice shows a sample of the email, and flags a contact with no address', async () => {
+    await go('repeating');      // the previous step left a half-filled form open at repeating/new
+    await go('repeating/new');
+    await field('To').selectOption({ label: 'Client Two' });
+    await fillLine(0, { desc: 'Retainer [Months]', price: '1500', account: '4000 Sales' });
+    const box = page.locator('.email-sample-box');
+    await box.waitFor();
+    assert.match(await box.innerText(), /Email is off/);
+    assert.match(await box.innerText(), /no email address/);
+    assert.match(await box.innerText(), /\[Months\]/);          // typo in brackets is caught
+    await field('To').selectOption({ label: 'Client One' });
+    await page.locator('.mail-head', { hasText: 'one@example.com' }).waitFor();
+    assert.match(await page.locator('.mail-head').innerText(), /Invoice .* from UAT Co/);
+    assert.ok(await page.locator('.email-sample', { hasText: 'Retainer' }).count());
+    if (shots) await page.screenshot({ path: `${shots}/repeating-sample.png`, fullPage: true });
+    // Saved ones can be previewed from the list.
+    await go('repeating');
+    await page.locator('tr', { hasText: 'Client One' }).first().getByRole('button', { name: 'Sample email' }).click();
+    await page.getByRole('dialog', { name: 'Sample email' }).locator('.email-sample').waitFor();
+    assert.match(await page.getByRole('dialog', { name: 'Sample email' }).innerText(), /one@example\.com/);
+    await page.getByRole('dialog', { name: 'Sample email' }).getByRole('button', { name: 'Close' }).click();
+  });
+
   await step('Uploaded bill is saved to Drive and can be opened', async () => {
     await go('bills');
     const pdf = makePdf(['ZED PRINT LIMITED', 'Invoice No: ZP-77', 'Invoice Date: 14/11/2026', 'Business cards  HKD 300.00', 'Total Due  HKD 300.00']);

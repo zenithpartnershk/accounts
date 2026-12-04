@@ -8,7 +8,7 @@ import { convert, impliedRate } from '../core/money.js';
 import { bankCurrency } from '../core/accounts.js';
 import { addDays } from '../core/reports.js';
 import { validateInvoice, validatePayment, checkLock } from '../core/validate.js';
-import { takeNumber, stepDate, pickPaymentProfiles, profileIds, paymentText } from '../core/recurring.js';
+import { takeNumber, stepDate, pickPaymentProfiles, profileIds, paymentText, previewRecurring } from '../core/recurring.js';
 import { invoiceHtml, docTitle } from '../core/email.js';
 
 const WORDS = { sale: { one: 'Invoice', many: 'Invoices', path: 'sales', credit: 'Credit note' }, bill: { one: 'Bill', many: 'Bills', path: 'bills', credit: 'Supplier credit' } };
@@ -424,20 +424,54 @@ const withoutLegacyPay = ({ paymentProfileId, ...rest }) => rest;
 const UNIT = { week: 'week', month: 'month', year: 'year' };
 const everyText = (r) => (r.every === 1 ? `Every ${r.unit}` : `Every ${r.every} ${r.unit}s`);
 
+// The email a repeating invoice would send next. Built by the same code as the real one.
+function EmailSample({ r }) {
+  const s = useStore();
+  const c = s.company;
+  let sample = null, failed = '';
+  try { sample = previewRecurring(c, r); } catch (e) { failed = e.message; }
+  const willSend = r.createAs === 'approved' && r.autoEmail && r.template.kind === 'sale';
+  const status = r.template.kind !== 'sale' ? 'Bills are not emailed.'
+    : !willSend ? 'Email is off for this repeating invoice. To send it, set Create as to Approved and tick Email each invoice. This is what would be sent.'
+    : !canSendMail() ? 'Google is not connected with email on, so these will wait until you connect it in Settings.'
+    : `Will be emailed when the invoice for ${fmtDate(r.nextDate)} is created, the next time the app is open.`;
+  return html`<div class="email-sample-box">
+    <p class="muted">${status}</p>
+    ${failed && html`<p class="alert-text">The sample could not be built: ${failed}</p>`}
+    ${!sample && !failed && r.template.kind === 'sale' && html`<p class="muted">Set a valid next invoice date to see the sample.</p>`}
+    ${sample && html`
+      ${sample.notes.length > 0 && html`<ul class="mail-notes" aria-label="Things to check">${sample.notes.map((n) => html`<li key=${n}><strong>Check:</strong> ${n}</li>`)}</ul>`}
+      ${sample.notes.length === 0 && html`<p class="mail-ok"><strong>No problems found.</strong> Recipient, wording and totals look complete.</p>`}
+      <dl class="mail-head">
+        <dt>To</dt><dd>${sample.email.to || html`<em>(no address)</em>`}</dd>
+        ${sample.email.bcc && html`<dt>Bcc</dt><dd>${sample.email.bcc}</dd>`}
+        <dt>Subject</dt><dd>${sample.email.subject}</dd>
+      </dl>
+      <div class="email-sample" dangerouslySetInnerHTML=${{ __html: sample.logo ? sample.email.html.split('cid:logo').join(sample.logo) : sample.email.html }} />
+      <p class="muted">Invoice number ${sample.inv.number} and the day's exchange rate are filled in when the real invoice is created, so they can differ slightly.</p>`}
+  </div>`;
+}
+
 export function RepeatingList() {
   const s = useStore();
+  const [sampleFor, setSampleFor] = useState(null);
   const rows = s.company.recurring;
   return html`<${Page} title="Repeating invoices" actions=${html`<button class="primary" onClick=${() => go('repeating/new')}>New repeating invoice</button>`}>
     <p class="note">Invoices are created when you open this company on or after the due date. The app has no server, so nothing happens while it is closed.</p>
     ${rows.length ? html`<table class="grid click">
-      <thead><tr><th>Contact</th><th>Type</th><th>Schedule</th><th>Next</th><th>Ends</th><th class="num">Amount</th><th>Creates</th><th>Status</th></tr></thead>
+      <thead><tr><th>Contact</th><th>Type</th><th>Schedule</th><th>Next</th><th>Ends</th><th class="num">Amount</th><th>Creates</th><th>Status</th><th></th></tr></thead>
       <tbody>${rows.map((r) => html`<tr key=${r.id} onClick=${() => go(`repeating/${r.id}`)}>
         <td><${RowOpen} href=${`#/repeating/${r.id}`}>${contactName(r.template.contactId) || '(no contact)'}<//></td><td>${WORDS[r.template.kind].one}</td><td>${everyText(r)}</td>
         <td>${r.active ? fmtDate(r.nextDate) : ''}</td><td>${fmtDate(r.endDate)}</td>
         <td class="num">${safe(() => fmt(docTotals(r.template, s.company.settings.taxRates).total, r.template.currency))} <small>${r.template.currency}</small></td>
         <td>${r.createAs === 'approved' ? (r.autoEmail ? 'Approved + emailed' : 'Approved') : 'Draft'}</td>
-        <td><span class="badge ${r.active ? 'paid' : 'void'}">${r.active ? 'Active' : 'Stopped'}</span></td></tr>`)}</tbody>
+        <td><span class="badge ${r.active ? 'paid' : 'void'}">${r.active ? 'Active' : 'Stopped'}</span></td>
+        <td>${r.template.kind === 'sale' && html`<button onClick=${(e) => { e.stopPropagation(); setSampleFor(r.id); }}>Sample email</button>`}</td></tr>`)}</tbody>
     </table>` : html`<${Empty}>No repeating invoices. Use these for retainers and other regular charges.<//>`}
+    ${sampleFor && s.company.recurring.some((x) => x.id === sampleFor) && html`<${Modal} title="Sample email" wide onClose=${() => setSampleFor(null)}>
+      <${EmailSample} r=${s.company.recurring.find((x) => x.id === sampleFor)} />
+      <div class="modal-foot"><button class="primary" onClick=${() => { const id = sampleFor; setSampleFor(null); go(`repeating/${id}`); }}>Edit this repeating invoice</button></div>
+    <//>`}
   <//>`;
 }
 
@@ -528,5 +562,6 @@ export function RepeatingEditor({ id }) {
     </div>
     <div class="card"><${LinesEditor} doc=${t} set=${setT} currency=${t.currency} />
       <p class="muted">Write [Month] or [Year] in a description or reference and it becomes the invoice month and year, e.g. "Retainer [Month] [Year]".</p></div>
+    ${t.kind === 'sale' && html`<div class="card"><h3>Sample email</h3><${EmailSample} r=${r} /></div>`}
   <//>`;
 }

@@ -9,7 +9,8 @@ import { suggest } from '../js/core/matching.js';
 import { validateJournal, validateInvoice, validatePayment } from '../js/core/validate.js';
 import { sysAccount } from '../js/core/accounts.js';
 import { newCompany, migrate } from '../js/store/schema.js';
-import { stepDate, runRecurring, takeNumber, fillPlaceholders } from '../js/core/recurring.js';
+import { stepDate, runRecurring, takeNumber, fillPlaceholders, previewRecurring } from '../js/core/recurring.js';
+import { invoiceEmail } from '../js/core/email.js';
 
 const acc = (c, code) => c.accounts.find((a) => a.code === code).id;
 
@@ -441,4 +442,35 @@ test('top lists fold the tail into Other and keep the total', () => {
   assert.deepEqual(t.rows.at(-1), { label: 'Other', value: 3000, other: true });
   assert.equal(t.rows[0].value, 8000);
   assert.equal(t.total, 36000);
+});
+
+test('repeating invoice sample email matches the real one and flags problems', () => {
+  const c = fixture();
+  c.contacts[0].email = 'billing@acme.test';
+  c.settings.paymentProfiles = [{ id: 'pp', name: 'HSBC', currency: '', text: 'HSBC 111-222' }];
+  const rule = {
+    id: 'r1', active: true, unit: 'month', every: 1, nextDate: '2026-03-01', anchorDay: 1, endDate: null, createAs: 'draft', autoEmail: false,
+    template: { kind: 'sale', contactId: 'cust', currency: 'HKD', rate: '1', taxMode: 'exclusive', dueDays: 14, reference: 'Ref [Month]',
+      lines: [{ description: 'Retainer [Month]', qty: '1', unitPrice: 2000000, accountId: acc(c, '4000'), taxRateId: null }] },
+  };
+  c.recurring.push(rule);
+  const before = JSON.stringify(c);
+  const p = previewRecurring(c, rule);
+  assert.equal(JSON.stringify(c), before, 'the sample changes nothing');
+  assert.deepEqual(p.notes, []);
+  assert.equal(p.email.to, 'billing@acme.test');
+  assert.match(p.email.subject, /^Invoice INV-0001 from Test Co$/);
+  assert.match(p.email.html, /Retainer March/);
+  // The same email as the one made when the invoice is really created.
+  runRecurring(c, '2026-03-01', () => 'real');
+  const real = invoiceEmail(c, analyse(c).docs.get('real'));
+  assert.equal(p.email.subject, real.subject);
+  assert.equal(p.email.html, real.html);
+  // Problems are named.
+  c.contacts[0].email = '';
+  const bad = previewRecurring(c, { ...rule, nextDate: '2026-04-01', template: { ...rule.template, reference: 'Ref [Months]' } });
+  assert.ok(bad.notes.some((n) => /no email address/.test(n)));
+  assert.ok(bad.notes.some((n) => /\[Months\]/.test(n)));
+  assert.equal(previewRecurring(c, { ...rule, template: { ...rule.template, kind: 'bill' } }), null);
+  assert.equal(previewRecurring(c, { ...rule, nextDate: '' }), null);
 });
