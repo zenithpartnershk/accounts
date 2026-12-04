@@ -1,5 +1,5 @@
 import { html, useState, useEffect, useRef, useStore, go, fmt, fmtDate, base, contactName, bankAccounts, act, ask, toast, Money, Field, Modal, Empty, Page, RowOpen, Menu, useDirty, saved,
-  AccountSelect, ContactSelect, TaxSelect, CurrencySelect, unlinkBankItem, useLiveRate } from './lib.js';
+  AccountSelect, ContactSelect, TaxSelect, CurrencySelect, unlinkBankItem, useLiveRate, download } from './lib.js';
 import { update, uid, today, sendInvoiceEmail, canSendMail, importBill, openAttachment, housekeeping } from '../store/store.js';
 import { getRate } from '../store/rates.js';
 import { ACCEPT, claudeKey } from '../store/billreader.js';
@@ -9,7 +9,8 @@ import { bankCurrency } from '../core/accounts.js';
 import { addDays } from '../core/reports.js';
 import { validateInvoice, validatePayment, checkLock } from '../core/validate.js';
 import { takeNumber, stepDate, pickPaymentProfiles, profileIds, paymentText, previewRecurring } from '../core/recurring.js';
-import { invoiceHtml, docTitle } from '../core/email.js';
+import { invoiceHtml, docTitle, parseEmails, emailTemplate } from '../core/email.js';
+import { invoicePdf } from '../store/pdf.js';
 
 const WORDS = { sale: { one: 'Invoice', many: 'Invoices', path: 'sales', credit: 'Credit note' }, bill: { one: 'Bill', many: 'Bills', path: 'bills', credit: 'Supplier credit' } };
 const blankLine = () => ({ description: '', qty: '1', unitPrice: 0, accountId: null, taxRateId: null });
@@ -247,7 +248,7 @@ export function InvoiceEditor({ kind, id }) {
 
   const email = async () => {
     const to = c.contacts.find((x) => x.id === doc.contactId)?.email;
-    if (!(await ask({ title: 'Email this invoice?', body: to ? `It will be sent from your Gmail to ${to}.` : 'This contact has no email address yet.', yes: 'Send' }))) return;
+    if (!(await ask({ title: 'Email this invoice?', body: to ? `It will be sent from your Gmail to ${to}${(doc.emailCc || []).length ? `, with a copy to ${doc.emailCc.join(', ')}` : ''}. The invoice goes as ${emailTemplate(c).sendAs === 'pdf' ? 'a PDF attachment' : 'part of the email'}.` : 'This contact has no email address yet.', yes: 'Send' }))) return;
     await act(async () => {
       await sendInvoiceEmail(doc.id);
       // Take the sent mark into the form, so a later Save cannot wipe it and cause a second send.
@@ -444,10 +445,18 @@ function EmailSample({ r }) {
       ${sample.notes.length === 0 && html`<p class="mail-ok"><strong>No problems found.</strong> Recipient, wording and totals look complete.</p>`}
       <dl class="mail-head">
         <dt>To</dt><dd>${sample.email.to || html`<em>(no address)</em>`}</dd>
+        ${sample.email.cc && html`<dt>Cc</dt><dd>${sample.email.cc}</dd>`}
         ${sample.email.bcc && html`<dt>Bcc</dt><dd>${sample.email.bcc}</dd>`}
         <dt>Subject</dt><dd>${sample.email.subject}</dd>
+        ${sample.email.sendAs === 'pdf' && html`<dt>Attached</dt><dd>${sample.email.attachName}</dd>`}
       </dl>
       <div class="email-sample" dangerouslySetInnerHTML=${{ __html: sample.logo ? sample.email.html.split('cid:logo').join(sample.logo) : sample.email.html }} />
+      ${sample.email.sendAs === 'pdf' && html`<h4>${sample.email.attachName}</h4>
+        <div class="email-sample" aria-label="Contents of the PDF attachment" dangerouslySetInnerHTML=${{ __html: sample.email.pdfHtml }} />
+        <p class="actions left"><button onClick=${() => act(async () => {
+          const pdf = await invoicePdf(sample.email.pdfHtml);
+          download(`Sample ${sample.email.attachName}`, pdf.bytes, 'application/pdf');
+        })}>Download sample PDF</button></p>`}
       <p class="muted">Invoice number ${sample.inv.number} and the day's exchange rate are filled in when the real invoice is created, so they can differ slightly.</p>`}
   </div>`;
 }
@@ -479,7 +488,7 @@ export function RepeatingEditor({ id }) {
   const s = useStore();
   const c = s.company;
   const [r, setR] = useState(() => structuredClone(c.recurring.find((x) => x.id === id)) || {
-    id: uid(), active: true, unit: 'month', every: 1, nextDate: today(), endDate: null, createAs: 'draft', autoEmail: false,
+    id: uid(), active: true, unit: 'month', every: 1, nextDate: today(), endDate: null, createAs: 'draft', autoEmail: false, cc: '',
     template: { kind: 'sale', contactId: null, currency: c.settings.baseCurrency, rate: '1', reference: '', dueDays: c.settings.paymentTermsDays || 0,
       taxMode: c.settings.taxRates.length ? c.settings.defaultTaxMode : 'none', lines: [blankLine()] },
   });
@@ -503,6 +512,9 @@ export function RepeatingEditor({ id }) {
     next.autoEmail = next.autoEmail && next.createAs === 'approved' && t.kind === 'sale';
     validateInvoice({ ...c, settings: { ...c.settings, lockDate: null } }, { ...t, date: next.nextDate, status: 'approved' });
     if (next.autoEmail && !contact?.email) throw new Error('This contact has no email address. Add one in Contacts.');
+    const cc = parseEmails(next.cc);
+    if (cc.bad.length) { const e = new Error(`These Cc addresses do not look right: ${cc.bad.join(', ')}. Separate addresses with commas.`); e.field = 'cc'; throw e; }
+    next.cc = cc.list.join(', ');
     if (next.active && next.nextDate <= today() && !(await ask({ title: 'Create invoices now?', yes: 'Create them',
       body: `The next date is today or earlier, so invoices up to today will be created now${next.autoEmail ? (canSendMail() ? ' and emailed' : '. They will be emailed once Google is connected with email on') : ''}.` }))) return;
     await update((co) => {
@@ -541,6 +553,8 @@ export function RepeatingEditor({ id }) {
       ${r.createAs === 'approved' && t.kind === 'sale' && html`<label class="check wide"><input type="checkbox" checked=${r.autoEmail} onChange=${(e) => setR({ ...r, autoEmail: e.target.checked })} />
         <span>Email each invoice to ${contact?.email || 'the contact'} when it is created
           <span class="hint">Sends from your Gmail the next time the app is open and connected to Google. Invoices more than a week late wait for you to send them by hand.</span></span></label>`}
+      ${r.createAs === 'approved' && t.kind === 'sale' && html`<${Field} label="Cc (optional)" name="cc" class="wide" hint="Everyone listed gets a copy of each invoice email. Separate addresses with commas.">
+        <input type="text" inputmode="email" autocomplete="off" value=${r.cc || ''} placeholder="finance@client.com, manager@client.com" onInput=${(e) => setR({ ...r, cc: e.target.value })} /><//>`}
     </div>
     <div class="card form-grid">
       <${Field} label="Type"><select value=${t.kind} onChange=${(e) => setT({ ...t, kind: e.target.value })}><option value="sale">Invoice</option><option value="bill">Bill</option></select><//>

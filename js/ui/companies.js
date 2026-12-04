@@ -1,7 +1,7 @@
 import { html, useState, useEffect, useRef, useStore, go, fmtDate, base, act, ask, toast, download, Field, Page, Empty, CurrencySelect, CURRENCIES, shrinkImage, useDirty, saved } from './lib.js';
 import { state, update, uid, openCompany, createCompany, importCompany, removeCompany, clientId, setClientId, connectDrive, disconnectDrive,
   listRemote, openRemote, mailEnabled, canSendMail } from '../store/store.js';
-import { DEFAULT_EMAIL } from '../core/email.js';
+import { emailTemplate } from '../core/email.js';
 import { claudeKey, setClaudeKey } from '../store/billreader.js';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -81,7 +81,7 @@ export function Companies() {
 export function Settings() {
   const s = useStore();
   const c = s.company;
-  const seed = () => structuredClone({ name: c.name, logo: null, paymentProfiles: [], ...c.settings, email: { ...DEFAULT_EMAIL, bccSelf: '', ...(c.settings.email || {}) } });
+  const seed = () => structuredClone({ name: c.name, logo: null, paymentProfiles: [], ...c.settings, email: { bccSelf: '', ...emailTemplate(c) } });
   const [f, setF] = useState(seed);
   // What the form started from. Only fields changed since then are written, so settings that moved
   // underneath an open form (an invoice number used, a newer copy from Drive) are never put back.
@@ -111,7 +111,7 @@ export function Settings() {
       if (name.trim() !== name0) d.name = name.trim();
       for (const k of Object.keys(settings)) if (!same(settings[k], before[k])) d.settings[k] = settings[k];
     });
-    const fresh = structuredClone({ name: state.company.name, logo: null, paymentProfiles: [], ...state.company.settings, email: { ...DEFAULT_EMAIL, bccSelf: '', ...(state.company.settings.email || {}) } });
+    const fresh = structuredClone({ name: state.company.name, logo: null, paymentProfiles: [], ...state.company.settings, email: { bccSelf: '', ...emailTemplate(state.company) } });
     start.current = fresh;
     setF(structuredClone(fresh));
     // The Google client ID and the Anthropic key belong to this browser, not the company; they save with the same button.
@@ -178,6 +178,8 @@ export function Settings() {
       <div class="form-grid">
         <${Field} label="Subject" class="wide"><input value=${f.email.subject} onInput=${(e) => setF({ ...f, email: { ...f.email, subject: e.target.value } })} /><//>
         <${Field} label="Message" class="wide"><textarea rows="6" value=${f.email.body} onInput=${(e) => setF({ ...f, email: { ...f.email, body: e.target.value } })} /><//>
+        <${Field} label="The invoice goes" hint="A PDF attachment is the usual choice. If a PDF cannot be made in your browser, choose in the email."><select value=${f.email.sendAs} onChange=${(e) => setF({ ...f, email: { ...f.email, sendAs: e.target.value } })}>
+          <option value="pdf">As a PDF attachment</option><option value="body">Below the message, in the email</option></select><//>
         <${Field} label="Send me a copy (Bcc)" hint="Optional"><input type="email" value=${f.email.bccSelf} onInput=${(e) => setF({ ...f, email: { ...f.email, bccSelf: e.target.value } })} /><//>
       </div>
     </div>

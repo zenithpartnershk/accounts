@@ -7,6 +7,7 @@ import { analyse, buildJournals } from '../core/posting.js';
 import { runRecurring } from '../core/recurring.js';
 import { daysBetween } from '../core/reports.js';
 import { invoiceEmail, buildRawEmail, emailQueue } from '../core/email.js';
+import { invoicePdf } from './pdf.js';
 import { getRate } from './rates.js';
 import { readBill } from './billreader.js';
 import { toDraftBill } from '../core/billparse.js';
@@ -269,7 +270,13 @@ export async function sendInvoiceEmail(id) {
   const mail = invoiceEmail(state.company, d);
   if (!mail.to) throw new Error('This contact has no email address.');
   if (!drive.canSendMail()) throw new Error('Connect Google with email turned on (Settings) to send.');
-  await drive.sendMail(buildRawEmail(mail));
+  const attachments = [];
+  if (mail.sendAs === 'pdf') {
+    // Never send an empty email: if the PDF cannot be made, nothing goes out and the invoice stays unsent.
+    try { attachments.push({ name: mail.attachName, mime: 'application/pdf', base64: (await invoicePdf(mail.pdfHtml)).base64 }); }
+    catch (e) { throw new Error(`The invoice PDF could not be made (${e.message}). Nothing was sent. In Settings, Invoice email, you can choose to put the invoice in the email instead.`); }
+  }
+  await drive.sendMail(buildRawEmail({ ...mail, attachments }));
   await update((c) => {
     const inv = c.invoices.find((i) => i.id === id);
     inv.sentAt = new Date().toISOString();

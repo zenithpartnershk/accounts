@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const root = new URL('../../', import.meta.url).pathname;
@@ -116,6 +117,36 @@ const go = async (hash) => {
   }
   await page.locator('.page h1').first().waitFor();
 };
+// A sent message (what the fake Gmail captured), split into headers, message text and the PDF attachment.
+const decodeMail = (text) => {                     // the fake Gmail has already undone the outer encoding
+  const boundary = /multipart\/mixed; boundary="([^"]+)"/.exec(text)?.[1];
+  const parts = boundary ? text.split('--' + boundary) : [];
+  const body = (part) => part.split('\r\n\r\n').slice(1).join('\r\n\r\n').replace(/\r\n/g, '');
+  return {
+    text, head: text.split('\r\n\r\n')[0],
+    message: parts[1] ? Buffer.from(body(parts[1]), 'base64').toString('utf8') : '',
+    pdf: parts[2] ? Buffer.from(body(parts[2]), 'base64') : null,
+    pdfHead: parts[2] ? parts[2].split('\r\n\r\n')[0] : '',
+  };
+};
+// Open PDF bytes with the app's own copy of pdf.js and report pages, text-free ink on page 1 and its size.
+const inspectPdf = (bytes, images = false) => page.evaluate(async ([b64, images]) => {
+  const pdfjs = await import('/vendor/pdfjs/pdf.min.js');
+  pdfjs.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js';
+  const doc = await pdfjs.getDocument({ data: Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), isEvalSupported: false }).promise;
+  const inkOf = async (n, scale) => {
+    const pg = await doc.getPage(n);
+    const vp = pg.getViewport({ scale });
+    const canvas = document.createElement('canvas'); canvas.width = vp.width; canvas.height = vp.height;
+    await pg.render({ canvasContext: canvas.getContext('2d'), viewport: vp }).promise;
+    const px = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    let ink = 0; for (let i = 0; i < px.length; i += 4) if (px[i] < 128) ink++;
+    return { ink, w: Math.round(vp.width), h: Math.round(vp.height), png: images ? canvas.toDataURL('image/png') : '' };
+  };
+  const first = await inkOf(1, 1);
+  const all = images ? await Promise.all(Array.from({ length: doc.numPages }, (_, i) => inkOf(i + 1, 1.2))) : [];
+  return { pages: doc.numPages, ink: first.ink, w: first.w, h: first.h, images: all.map((x) => x.png) };
+}, [bytes.toString('base64'), images]);
 // Answer an in-app question, returning its text.
 const answer = async (button, pg = page) => {
   const q = pg.getByRole('alertdialog');
@@ -759,12 +790,19 @@ try {
     await go('sales');
     await page.locator('tr', { hasText: inv1 }).click();
     await more('Email');
-    assert.match(await answer('Send'), /one@example\.com/);
+    assert.match(await answer('Send'), /one@example\.com.*PDF attachment/);
     await toast('Email sent');
-    const raw = drive.mail.at(-1);
-    assert.match(raw, /^To: one@example\.com\r\n/);
-    assert.match(raw, new RegExp(`Subject: Invoice ${inv1} from UAT Co`));
-    assert.ok(Buffer.from(raw.split('\r\n\r\n')[1].replace(/\r\n/g, ''), 'base64').toString('utf8').includes('Hi Client One,'));
+    const m = decodeMail(drive.mail.at(-1));
+    assert.match(m.head, /^To: one@example\.com\r\n/);
+    assert.match(m.head, new RegExp(`Subject: Invoice ${inv1} from UAT Co`));
+    assert.ok(m.message.includes('Hi Client One,'));
+    assert.ok(!m.message.includes('Design'), 'the invoice is not in the body');     // the first line item of this invoice
+    assert.match(m.pdfHead, new RegExp(`Content-Type: application/pdf; name="Invoice ${inv1}\\.pdf"`));
+    assert.match(m.pdfHead, new RegExp(`Content-Disposition: attachment; filename="Invoice ${inv1}\\.pdf"`));
+    assert.equal(m.pdf.subarray(0, 5).toString(), '%PDF-');
+    const look = await inspectPdf(m.pdf);
+    assert.equal(look.pages, 1);
+    assert.ok(look.ink > 1500, 'the PDF page is not blank (' + look.ink + ')');
     await page.getByText(/Emailed \d/).waitFor();
     await page.getByRole('button', { name: 'More' }).click();
     await page.getByRole('button', { name: 'Email again' }).waitFor();
@@ -800,6 +838,45 @@ try {
     await errorToast('no email address');
   });
 
+  await step('Repeating invoice with Cc: bad address refused, then everyone gets the email with the PDF', async () => {
+    const sent = drive.mail.length;
+    await go('repeating');
+    await go('repeating/new');
+    await field('To').selectOption({ label: 'Client One' });
+    await field('Create as').selectOption('approved');
+    await page.locator('label.check', { hasText: 'Email each invoice' }).locator('input').check();
+    await field('Cc').fill('boss@one.test, finance@one.test, not-an-address');
+    await fillLine(0, { desc: 'Cc retainer', price: '3000', account: '4000 Sales' });
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await errorToast('not-an-address');
+    assert.equal(await field('Cc').getAttribute('aria-invalid'), 'true');
+    await field('Cc').fill('boss@one.test, finance@one.test');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await answer('Create them');
+    await expectMail(sent + 1);
+    const m = decodeMail(drive.mail.at(-1));
+    assert.match(m.head, /^To: one@example\.com\r\nCc: boss@one\.test, finance@one\.test\r\n/);
+    assert.equal(m.head.match(/^Cc:/gm).length, 1);
+    assert.equal(m.pdf.subarray(0, 5).toString(), '%PDF-');
+    assert.equal((await inspectPdf(m.pdf)).pages, 1);
+  });
+
+  await step('A long invoice with Chinese text becomes a PDF of two pages', async () => {
+    const lines = Array.from({ length: 30 }, (_, i) => ({ desc: i === 0 ? '月費服務 Retainer 香港' : `Line ${i + 1} deliverable`, qty: '1', price: String(100 + i), account: '4000 Sales' }));
+    await newDoc('sales/new', { contact: 'Client One', date: TODAY, lines, taxMode: 'none' });
+    await approve();
+    const number = await docNumber();
+    await more('Email');
+    await answer('Send');
+    await toast('Email sent');
+    const m = decodeMail(drive.mail.at(-1));
+    const look = await inspectPdf(m.pdf, !!shots);
+    assert.equal(look.pages, 2, 'pages');
+    assert.ok(look.ink > 1500);
+    assert.match(m.pdfHead, new RegExp(`filename="Invoice ${number}\\.pdf"`));
+    if (shots) for (const [i, png] of look.images.entries()) fs.writeFileSync(`${shots}/long-invoice-p${i + 1}.png`, Buffer.from(png.split(',')[1], 'base64'));
+  });
+
   await step('Repeating invoice shows a sample of the email, and flags a contact with no address', async () => {
     await go('repeating');      // the previous step left a half-filled form open at repeating/new
     await go('repeating/new');
@@ -813,12 +890,20 @@ try {
     await field('To').selectOption({ label: 'Client One' });
     await page.locator('.mail-head', { hasText: 'one@example.com' }).waitFor();
     assert.match(await page.locator('.mail-head').innerText(), /Invoice .* from UAT Co/);
+    await field('Create as').selectOption('approved');
+    await field('Cc').fill('boss@one.test, finance@one.test');
+    await page.locator('.mail-head', { hasText: 'boss@one.test, finance@one.test' }).waitFor();
+    assert.match(await page.locator('.mail-head').innerText(), /attached\s+Invoice UAT-\d+\.pdf/i);
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download sample PDF' }).click()]);
+    const file = await dl.path();
+    assert.equal(fs.readFileSync(file).subarray(0, 5).toString(), '%PDF-');
+    assert.match(dl.suggestedFilename(), /^Sample Invoice UAT-\d+\.pdf$/);
     assert.ok(await page.locator('.email-sample', { hasText: 'Retainer' }).count());
     if (shots) await page.screenshot({ path: `${shots}/repeating-sample.png`, fullPage: true });
     // Saved ones can be previewed from the list.
     await go('repeating');
     await page.locator('tr', { hasText: 'Client One' }).first().getByRole('button', { name: 'Sample email' }).click();
-    await page.getByRole('dialog', { name: 'Sample email' }).locator('.email-sample').waitFor();
+    await page.getByRole('dialog', { name: 'Sample email' }).locator('.email-sample').first().waitFor();
     assert.match(await page.getByRole('dialog', { name: 'Sample email' }).innerText(), /one@example\.com/);
     await page.getByRole('dialog', { name: 'Sample email' }).getByRole('button', { name: 'Close' }).click();
   });

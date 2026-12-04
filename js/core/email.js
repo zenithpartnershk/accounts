@@ -63,10 +63,30 @@ ${s.invoiceNotes && inv.kind === 'sale' ? `<div style="margin-top:26px;padding-t
 </div>`;
 }
 
+// sendAs: 'pdf' attaches the invoice as a PDF; 'body' puts the invoice under the message.
 export const DEFAULT_EMAIL = {
   subject: '[Type] [Number] from [Company]',
-  body: 'Hi [Contact],\n\nPlease find [Type] [Number] for [Currency] [Total] below. It is due on [Due Date].\n\nThanks,\n[Company]',
+  body: 'Hi [Contact],\n\nPlease find [Type] [Number] for [Currency] [Total] attached. It is due on [Due Date].\n\nThanks,\n[Company]',
+  sendAs: 'pdf',
 };
+// Before the PDF option, the default wording said "below". Saved copies of that wording follow the new default.
+const OLD_DEFAULT_BODY = 'Hi [Contact],\n\nPlease find [Type] [Number] for [Currency] [Total] below. It is due on [Due Date].\n\nThanks,\n[Company]';
+export function emailTemplate(company) {
+  const tpl = { ...DEFAULT_EMAIL, ...(company.settings.email || {}) };
+  if (tpl.body === OLD_DEFAULT_BODY) tpl.body = tpl.sendAs === 'body' ? OLD_DEFAULT_BODY : DEFAULT_EMAIL.body;
+  if (tpl.sendAs !== 'body') tpl.sendAs = 'pdf';
+  return tpl;
+}
+
+// "a@x.com, b@y.com" (commas, semicolons or new lines) into valid addresses, without repeats, and the ones that do not look right.
+export function parseEmails(text) {
+  const list = [], bad = [];
+  for (const part of String(text || '').split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean)) {
+    if (!/^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(part)) bad.push(part);
+    else if (!list.some((x) => x.toLowerCase() === part.toLowerCase())) list.push(part);
+  }
+  return { list, bad };
+}
 
 export function fillEmail(text, company, d) {
   const inv = d.inv;
@@ -90,16 +110,27 @@ const noBreaks = (s) => String(s || '').replace(/[\r\n]+/g, ' ').trim();
 
 // RFC 5322 message, base64url encoded the way the Gmail API wants it.
 // inline: [{ cid, mime, base64 }] images the HTML refers to as src="cid:<cid>".
-export function buildRawEmail({ to, cc, bcc, subject, html, inline = [] }) {
-  const wrap = (s) => s.replace(/(.{76})/g, '$1\r\n');
+export function buildRawEmail({ to, cc, bcc, subject, html, inline = [], attachments = [] }) {
+  const wrap = (x) => x.replace(/(.{76})/g, '$1\r\n');
+  const tag = (x) => x.length.toString(36) + Math.abs([...x].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) | 0, 7)).toString(36);
   const htmlPart = ['Content-Type: text/html; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', wrap(b64(html))];
-  const boundary = 'ledger-rel-' + inline.length + '-' + html.length.toString(36);
-  const body = !inline.length ? htmlPart : [
-    `Content-Type: multipart/related; boundary="${boundary}"`, '',
-    `--${boundary}`, ...htmlPart,
-    ...inline.flatMap((p) => [`--${boundary}`, `Content-Type: ${noBreaks(p.mime)}`, 'Content-Transfer-Encoding: base64',
+  const related = 'zenith-rel-' + tag(html + inline.length);
+  const bodyBlock = !inline.length ? htmlPart : [
+    `Content-Type: multipart/related; boundary="${related}"`, '',
+    `--${related}`, ...htmlPart,
+    ...inline.flatMap((p) => [`--${related}`, `Content-Type: ${noBreaks(p.mime)}`, 'Content-Transfer-Encoding: base64',
       `Content-ID: <${noBreaks(p.cid)}>`, 'Content-Disposition: inline', '', wrap(p.base64.replace(/\s+/g, ''))]),
-    `--${boundary}--`,
+    `--${related}--`,
+  ];
+  // File names are plain ASCII with no quotes, so a name can never break out of its header.
+  const fileName = (n) => noBreaks(n).replace(/[^\w .()-]/g, '_').slice(0, 120) || 'attachment';
+  const mixed = 'zenith-mix-' + tag(html + attachments.length + attachments.map((p) => p.base64.length).join());
+  const body = !attachments.length ? bodyBlock : [
+    `Content-Type: multipart/mixed; boundary="${mixed}"`, '',
+    `--${mixed}`, ...bodyBlock,
+    ...attachments.flatMap((p) => [`--${mixed}`, `Content-Type: ${noBreaks(p.mime)}; name="${fileName(p.name)}"`, 'Content-Transfer-Encoding: base64',
+      `Content-Disposition: attachment; filename="${fileName(p.name)}"`, '', wrap(p.base64.replace(/\s+/g, ''))]),
+    `--${mixed}--`,
   ];
   const lines = [
     `To: ${noBreaks(to)}`,
@@ -108,20 +139,28 @@ export function buildRawEmail({ to, cc, bcc, subject, html, inline = [] }) {
     `Subject: ${header(noBreaks(subject))}`,
     'MIME-Version: 1.0',
     ...body,
+    '',
   ].filter((l) => l !== null);
   return b64(lines.join('\r\n')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+// sendAs 'pdf': html is the message only; the invoice is in pdfHtml, to be turned into the attachment named attachName.
+// sendAs 'body': the invoice sits under the message and the logo travels inline.
 export function invoiceEmail(company, d) {
   const contact = company.contacts.find((c) => c.id === d.inv.contactId) || {};
-  const tpl = { ...DEFAULT_EMAIL, ...(company.settings.email || {}) };
+  const tpl = emailTemplate(company);
   const message = `<div style="font-family:Inter,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#222;margin-bottom:28px">${nl(fillEmail(tpl.body, company, d))}</div>`;
   const logo = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(company.settings.logo || '');
+  const asPdf = tpl.sendAs === 'pdf';
+  const to = contact.email || '';
+  const cc = parseEmails((d.inv.emailCc || []).join(',')).list.filter((x) => x.toLowerCase() !== to.toLowerCase()).join(', ');
   return {
-    to: contact.email || '', bcc: tpl.bccSelf || '',
+    to, cc, bcc: tpl.bccSelf || '', sendAs: tpl.sendAs,
     subject: fillEmail(tpl.subject, company, d).replace(/^./, (c) => c.toUpperCase()),
-    html: message + invoiceHtml(company, d, { logoSrc: logo ? 'cid:logo' : null }),
-    inline: logo ? [{ cid: 'logo', mime: logo[1], base64: logo[2] }] : [],
+    html: asPdf ? message : message + invoiceHtml(company, d, { logoSrc: logo ? 'cid:logo' : null }),
+    inline: !asPdf && logo ? [{ cid: 'logo', mime: logo[1], base64: logo[2] }] : [],
+    pdfHtml: asPdf ? invoiceHtml(company, d) : '',
+    attachName: `${docTitle(d.inv)} ${d.inv.number || ''}`.trim().replace(/[^\w .()-]/g, '_') + '.pdf',
   };
 }
 

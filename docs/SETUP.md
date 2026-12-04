@@ -55,7 +55,7 @@ A client ID is public, not a secret. There is no client secret anywhere in this 
 3. Give each customer an email address in **Contacts**.
 4. Edit the subject and message under **Settings → Invoice email**.
 
-You can then press **Email** on any approved invoice. For a retainer, open **Repeating**, set the invoice to be created as **Approved**, and tick **Email each invoice**.
+The email carries your message, and the invoice is attached as a PDF (**Settings → Invoice email → The invoice goes** switches this to the old way, with the invoice below the message). You can then press **Email** on any approved invoice. For a retainer, open **Repeating**, set the invoice to be created as **Approved**, and tick **Email each invoice**. Add anyone else who should get a copy in the **Cc** box, separated by commas.
 
 Automatic email goes out when the app is open and connected to Google, on or after the invoice date. Invoices that are more than seven days old by then are held, and the dashboard asks you before sending them. Mail is sent from your own Gmail address, and a copy lands in your Sent folder.
 

@@ -10,7 +10,7 @@ import { validateJournal, validateInvoice, validatePayment } from '../js/core/va
 import { sysAccount } from '../js/core/accounts.js';
 import { newCompany, migrate } from '../js/store/schema.js';
 import { stepDate, runRecurring, takeNumber, fillPlaceholders, previewRecurring } from '../js/core/recurring.js';
-import { invoiceEmail } from '../js/core/email.js';
+import { invoiceEmail, parseEmails, buildRawEmail } from '../js/core/email.js';
 
 const acc = (c, code) => c.accounts.find((a) => a.code === code).id;
 
@@ -460,12 +460,15 @@ test('repeating invoice sample email matches the real one and flags problems', (
   assert.deepEqual(p.notes, []);
   assert.equal(p.email.to, 'billing@acme.test');
   assert.match(p.email.subject, /^Invoice INV-0001 from Test Co$/);
-  assert.match(p.email.html, /Retainer March/);
+  assert.ok(!p.email.html.includes('Retainer'), 'the invoice is not in the email body');
+  assert.match(p.email.pdfHtml, /Retainer March/);
+  assert.equal(p.email.attachName, 'Invoice INV-0001.pdf');
   // The same email as the one made when the invoice is really created.
   runRecurring(c, '2026-03-01', () => 'real');
   const real = invoiceEmail(c, analyse(c).docs.get('real'));
   assert.equal(p.email.subject, real.subject);
   assert.equal(p.email.html, real.html);
+  assert.equal(p.email.pdfHtml, real.pdfHtml);
   // Problems are named.
   c.contacts[0].email = '';
   const bad = previewRecurring(c, { ...rule, nextDate: '2026-04-01', template: { ...rule.template, reference: 'Ref [Months]' } });
@@ -473,4 +476,31 @@ test('repeating invoice sample email matches the real one and flags problems', (
   assert.ok(bad.notes.some((n) => /\[Months\]/.test(n)));
   assert.equal(previewRecurring(c, { ...rule, template: { ...rule.template, kind: 'bill' } }), null);
   assert.equal(previewRecurring(c, { ...rule, nextDate: '' }), null);
+});
+
+test('repeating invoice Cc: parsed, checked, copied onto each invoice and into the message', () => {
+  assert.deepEqual(parseEmails('a@x.com, B@y.org;a@X.com\n c@z.net ,nope, d@e'), { list: ['a@x.com', 'B@y.org', 'c@z.net'], bad: ['nope', 'd@e'] });
+  assert.deepEqual(parseEmails(''), { list: [], bad: [] });
+  const c = fixture();
+  c.contacts[0].email = 'billing@acme.test';
+  c.recurring.push({
+    id: 'r1', active: true, unit: 'month', every: 1, nextDate: '2026-03-01', anchorDay: 1, endDate: null, createAs: 'approved', autoEmail: true,
+    cc: 'boss@acme.test, BILLING@acme.test, finance@acme.test, oops',
+    template: { kind: 'sale', contactId: 'cust', currency: 'HKD', rate: '1', taxMode: 'exclusive', dueDays: 14, reference: '',
+      lines: [{ description: 'Retainer', qty: '1', unitPrice: 100000, accountId: acc(c, '4000'), taxRateId: null }] },
+  });
+  const p = previewRecurring(c, c.recurring[0]);
+  assert.equal(p.email.cc, 'boss@acme.test, finance@acme.test');      // the main recipient is not repeated on Cc
+  assert.ok(p.notes.some((n) => /oops/.test(n)));                      // the bad one is named
+  runRecurring(c, '2026-03-01', () => 'real');
+  const inv = c.invoices[0];
+  assert.deepEqual(inv.emailCc, ['boss@acme.test', 'BILLING@acme.test', 'finance@acme.test']);
+  const mail = invoiceEmail(c, analyse(c).docs.get('real'));
+  assert.equal(mail.cc, 'boss@acme.test, finance@acme.test');
+  const text = Buffer.from(buildRawEmail({ ...mail, attachments: [{ name: mail.attachName, mime: 'application/pdf', base64: 'JVBERi0=' }] }), 'base64url').toString('utf8');
+  assert.match(text, /^To: billing@acme\.test\r\nCc: boss@acme\.test, finance@acme\.test\r\n/);
+  // A rule without auto email puts no Cc on its invoices.
+  c.recurring[0].autoEmail = false; c.recurring[0].nextDate = '2026-04-01';
+  runRecurring(c, '2026-04-01', () => 'later');
+  assert.equal(c.invoices.find((i) => i.id === 'later').emailCc, undefined);
 });

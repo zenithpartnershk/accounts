@@ -33,7 +33,7 @@ Invoices (money customers owe)
 - Invoices > New invoice. Pick the contact (or "+ New contact" in the list), date, due date, currency, then add lines: description, quantity, unit price, account (usually a revenue account such as 4000 Sales) and tax rate if the company has tax rates.
 - Save draft keeps it out of the books. Approve posts it and gives it the next invoice number.
 - Print / PDF, Email and Copy are under the More button at the top of a document. Print / PDF opens a clean invoice page; use the browser's print dialog and choose "Save as PDF".
-- Email sends the invoice from the user's Gmail. This needs Settings > "Connect Drive and allow sending email", and the contact needs an email address.
+- Email sends the invoice from the user's Gmail, by default as a PDF attachment named "Invoice" plus the invoice number, with only the message in the email body. Settings > Invoice email has "The invoice goes": as a PDF attachment, or below the message in the email. The PDF is made in the browser and is a picture of the invoice, so its text cannot be selected or searched (Chinese and other languages come out correctly). If the PDF cannot be made, nothing is sent and the invoice stays unsent. This needs Settings > "Connect Drive and allow sending email", and the contact needs an email address.
 - Record payment: on an approved invoice, choose the bank account, date and amount. Part payments are allowed.
 - Credit notes: Invoices > New credit note. To use one against an invoice, open the invoice and press Apply credit. To refund it, open the credit note and press Record refund.
 - Payment details (bank accounts to pay into) show in their own box on the invoice. Sets are saved in Settings > Payment details, each optionally tied to a currency. A new invoice ticks the sets for its currency. Tick more than one on the invoice to offer the client several accounts; each is then printed under its name. The text can also be edited on each invoice.
@@ -49,7 +49,7 @@ Repeating invoices (retainers)
 - Repeating > New repeating invoice. Set how often (every N weeks, months or years), the next invoice date, an optional end date, and whether each one is created as a Draft or Approved.
 - Each repeating invoice shows a Sample email: at the foot of its page, and under the Sample email button in the list. It is built by the same code as the real email, using the wording in Settings, Invoice email. A Check line names problems before anything is sent: no email address on the contact, text in [brackets] that did not fill in (usually a typo such as [Months]), a zero total, or no payment details. The invoice number and the day's exchange rate are filled in when the real invoice is created.
 - "[Month]" and "[Year]" typed in a description or reference become the invoice's month and year, for example "Retainer [Month] [Year]".
-- Tick "Email each invoice" (only when created as Approved) to send it from Gmail when it is created.
+- Tick "Email each invoice" (only when created as Approved) to send it from Gmail when it is created. The Cc box beside it takes several addresses separated by commas, for others in the client's organisation who should get a copy. Each invoice made by the rule carries those addresses, so a later "Email again" copies them too. Bad addresses are refused when the rule is saved.
 - Important: there is no server, so repeating invoices are created, and emailed, the next time the company is opened on or after the due date. Invoices more than seven days old by then are not emailed automatically; the Dashboard shows them with a Send now button.
 - For a foreign currency, choose between the exchange rate on the day each invoice is created, or a fixed rate.
 
@@ -83,7 +83,7 @@ Reports
 Settings
 - Company details, logo, financial year start, payment terms, invoice numbering.
 - Lock date: nothing dated on or before it can be added, changed or deleted. Set it after closing a period.
-- Invoice email subject and message, with words in [brackets] filled in.
+- Invoice email subject and message, with words in [brackets] filled in, and whether the invoice is attached as a PDF or placed in the email.
 - Google client ID and Drive / Gmail connection (setup steps are in docs/SETUP.md in the project). The client ID can also be pasted on the Companies page, so a new device needs no company first.
 - Anthropic API key, used for reading uploaded bills and for this helper. It is stored in this browser only.
 

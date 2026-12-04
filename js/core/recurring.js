@@ -1,6 +1,6 @@
 import { addDays } from './reports.js';
 import { analyse } from './posting.js';
-import { invoiceEmail, fillEmail, DEFAULT_EMAIL } from './email.js';
+import { invoiceEmail, fillEmail, emailTemplate, parseEmails } from './email.js';
 
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -82,6 +82,7 @@ export function runRecurring(company, today, uid, rateFor = () => undefined) {
         currency: t.currency, rate, taxMode: t.taxMode, reference: fillPlaceholders(t.reference, date),
         status: locked ? 'draft' : r.createAs,
         ...(r.autoEmail && t.kind === 'sale' ? { emailPending: true } : {}),
+        ...(r.autoEmail && t.kind === 'sale' && parseEmails(r.cc).list.length ? { emailCc: parseEmails(r.cc).list } : {}),
         ...(payIds.length ? { paymentProfileIds: payIds, paymentDetails: paymentText(company, payIds) } : {}),
         lines: t.lines.map((l) => ({ ...l, description: fillPlaceholders(l.description, date) })),
       });
@@ -105,7 +106,7 @@ export function previewRecurring(company, r) {
   const inv = sandbox.invoices[0];
   const d = analyse(sandbox).docs.get(inv.id);
   const email = invoiceEmail(sandbox, d);
-  const tpl = { ...DEFAULT_EMAIL, ...(company.settings.email || {}) };
+  const tpl = emailTemplate(company);
   // Text in [brackets] that was not filled in is almost always a typo such as [Contacts].
   const left = [...new Set([email.subject, fillEmail(tpl.body, sandbox, d), inv.reference, ...inv.lines.map((l) => l.description)]
     .flatMap((t) => String(t || '').match(/\[[a-z ]+\]/gi) || []))];
@@ -114,6 +115,8 @@ export function previewRecurring(company, r) {
   if (left.length) notes.push(`Text in brackets was not filled in: ${left.join(' ')}. Check the spelling in this invoice or in Settings, Invoice email.`);
   if (d.totals.total <= 0) notes.push('The total is zero or less.');
   if (!inv.paymentDetails) notes.push('No payment details will show on the invoice.');
-  if (!email.html.includes('cid:logo') && company.settings.logo) notes.push('The logo could not be attached.');
+  const cc = parseEmails(r.cc);
+  if (cc.bad.length) notes.push(`These Cc addresses do not look right and will be skipped: ${cc.bad.join(', ')}.`);
+  if (email.sendAs === 'body' && !email.html.includes('cid:logo') && company.settings.logo) notes.push('The logo could not be attached.');
   return { inv, d, email, notes, logo: company.settings.logo || '' };
 }

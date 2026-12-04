@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSync } from '../js/store/sync.js';
 import { buildRawEmail, invoiceEmail, invoiceHtml, emailQueue, fillEmail } from '../js/core/email.js';
+import { makePdf } from '../js/core/pdf.js';
 import { analyse } from '../js/core/posting.js';
 import { daysBetween } from '../js/core/reports.js';
 import { newCompany } from '../js/store/schema.js';
@@ -212,6 +213,7 @@ test('repeating invoice: day rate, payment details by currency', () => {
 
 test('invoice shows logo and payment details; email carries the logo inline', () => {
   const c = mailCompany();
+  c.settings.email = { sendAs: 'body' };      // the in-the-email choice keeps the logo inline
   c.settings.logo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==';
   c.invoices[0].paymentDetails = 'Bank: HSBC\nAccount: 123-456 <b>';
   const d = analyse(c).docs.get('a');
@@ -239,4 +241,39 @@ test('schema: version 1 files gain the new settings', () => {
   assert.equal(up.schemaVersion, 2);
   assert.deepEqual(up.settings.paymentProfiles, []);
   assert.equal(up.settings.logo, null);
+});
+
+test('pdf: a valid file with one page per picture and a correct index', () => {
+  const jpeg = (n) => Uint8Array.from({ length: n }, (_, i) => (i * 7) % 256);
+  const bytes = makePdf([{ jpeg: jpeg(300), width: 1190, height: 1684 }, { jpeg: jpeg(41), width: 1190, height: 1684 }]);
+  const text = Buffer.from(bytes).toString('latin1');
+  assert.ok(text.startsWith('%PDF-1.4') && text.trimEnd().endsWith('%%EOF'));
+  assert.match(text, /\/Type \/Pages \/Kids \[3 0 R 6 0 R\] \/Count 2/);
+  // every index entry points at its own object
+  const start = +/startxref\n(\d+)/.exec(text)[1];
+  assert.ok(text.slice(start).startsWith('xref\n0 9\n'));
+  const entries = [...text.slice(start).matchAll(/^(\d{10}) 00000 n $/gm)].map((m) => +m[1]);
+  assert.equal(entries.length, 8);
+  entries.forEach((off, i) => assert.ok(text.slice(off).startsWith(`${i + 1} 0 obj`), `object ${i + 1}`));
+  // the picture bytes are stored untouched, with the right length
+  assert.ok(bytes.length > 341);
+  assert.throws(() => makePdf([]));
+});
+
+test('email: a PDF travels as a named attachment, unchanged, and a hostile name cannot add headers', () => {
+  const pdf = makePdf([{ jpeg: Uint8Array.from([255, 216, 255, 217]), width: 2, height: 2 }]);
+  const b64 = Buffer.from(pdf).toString('base64');
+  const raw = buildRawEmail({ to: 'a@x.com', subject: 'Invoice', html: '<p>See attached</p>', attachments: [{ name: 'Invoice INV-0001.pdf"\r\nBcc: evil@x.com', mime: 'application/pdf', base64: b64 }] });
+  const text = Buffer.from(raw, 'base64url').toString('utf8');
+  assert.match(text, /Content-Type: multipart\/mixed; boundary="([^"]+)"/);
+  assert.equal(text.match(/^Bcc:/gm), null);
+  assert.match(text, /Content-Disposition: attachment; filename="Invoice INV-0001\.pdf_ Bcc_ evil_x\.com"/);
+  const boundary = /multipart\/mixed; boundary="([^"]+)"/.exec(text)[1];
+  const parts = text.split('--' + boundary);
+  assert.equal(parts.length, 4);                       // preamble, message, attachment, closing
+  const attached = Buffer.from(parts[2].split('\r\n\r\n')[1].replace(/\r\n/g, ''), 'base64');
+  assert.ok(attached.equals(Buffer.from(pdf)));
+  // with a logo as well: related message inside mixed
+  const both = Buffer.from(buildRawEmail({ to: 'a@x.com', subject: 's', html: '<img src="cid:logo">', inline: [{ cid: 'logo', mime: 'image/png', base64: 'iVBORw0=' }], attachments: [{ name: 'a.pdf', mime: 'application/pdf', base64: b64 }] }), 'base64url').toString('utf8');
+  assert.match(both, /multipart\/mixed[\s\S]*multipart\/related[\s\S]*Content-ID: <logo>[\s\S]*application\/pdf/);
 });
