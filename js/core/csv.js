@@ -109,15 +109,59 @@ export function rowsToLines(rows, mapping, currency) {
   return { lines, errors };
 }
 
+// ---- Wise statements ----
+// Wise's balance statement CSV: one file per currency balance, newest row first, fees on their own rows
+// (ID "FEE-..."), moves between your own balances as "BALANCE-..." rows.
+
+const WISE_COLS = ['TransferWise ID', 'Date', 'Amount', 'Currency', 'Description', 'Total fees'];
+const wiseHead = (rows) => (rows[0] || []).map((h) => String(h).trim());
+export const detectWise = (rows) => { const h = wiseHead(rows); return WISE_COLS.every((c) => h.includes(c)); };
+
+// -> { lines: [{ date, amount, description, reference, externalId }], errors, fees, other: { count, currencies }, closing: { date, amount } | null }
+// Lines come back oldest first. Rows in a currency other than the account's are left out and counted in `other`.
+export function wiseToLines(rows, currency) {
+  const h = wiseHead(rows);
+  const col = (name) => h.indexOf(name);
+  const get = (r, name) => (col(name) >= 0 ? String(r[col(name)] ?? '').trim() : '');
+  const out = [], errors = [], currencies = new Set();
+  let fees = 0, otherCount = 0;
+  rows.slice(1).forEach((r, i) => {
+    if (r.every((c) => !String(c ?? '').trim())) return;
+    const id = get(r, 'TransferWise ID');
+    const date = parseDate(get(r, 'Date'), 'DMY');
+    const cur = get(r, 'Currency').toUpperCase();
+    const amount = parseAmount(get(r, 'Amount'), cur || currency);
+    if (!id || !date || amount === null) { errors.push(i + 2); return; }
+    if (cur !== currency) { otherCount++; currencies.add(cur); return; }
+    const who = get(r, 'Payer Name') || get(r, 'Payee Name') || get(r, 'Merchant');
+    const to = get(r, 'Exchange To'), toAmount = get(r, 'Exchange To Amount'), rate = get(r, 'Exchange Rate');
+    let description;
+    if (/^FEE-/i.test(id)) { description = `Wise fee for ${id.replace(/^FEE-/i, '')}`; fees++; }
+    else if (/^BALANCE-/i.test(id) || !who) description = `Wise: ${get(r, 'Description') || id}`;
+    else description = who + (to && to !== cur && toAmount ? ` (${toAmount} ${to} at ${rate})` : '');
+    out.push({ when: get(r, 'Date Time') ? get(r, 'Date Time').replace(/^(\d\d)-(\d\d)-(\d{4})/, '$3-$2-$1') : date, order: i,
+      balance: parseAmount(get(r, 'Running Balance'), cur),
+      line: { date, amount, description, reference: get(r, 'Payment Reference'), externalId: id } });
+  });
+  // Oldest first; rows with the same time keep the file's order reversed (the file is newest first).
+  out.sort((a, b) => (a.when < b.when ? -1 : a.when > b.when ? 1 : b.order - a.order));
+  const last = out.at(-1);
+  return { lines: out.map((x) => x.line), errors, fees, other: { count: otherCount, currencies: [...currencies] },
+    closing: last && last.balance !== null ? { date: last.line.date, amount: last.balance } : null };
+}
+
 const key = (l) => `${l.date}|${l.amount}|${l.description}|${l.reference || ''}`;
 
 // Drop lines already imported. Two real same-day twins in one file both survive:
 // only as many copies are dropped as already exist.
 export function dedupe(existing, incoming) {
   const seen = new Map();
-  for (const l of existing) seen.set(key(l), (seen.get(key(l)) || 0) + 1);
+  const ids = new Set(existing.map((l) => l.externalId).filter(Boolean));
+  for (const l of existing) if (!l.externalId) seen.set(key(l), (seen.get(key(l)) || 0) + 1);
   const fresh = [];
   for (const l of incoming) {
+    // A line with the bank's own ID is the same line only if that ID was imported before.
+    if (l.externalId) { if (ids.has(l.externalId)) continue; ids.add(l.externalId); fresh.push(l); continue; }
     const n = seen.get(key(l)) || 0;
     if (n > 0) seen.set(key(l), n - 1); else fresh.push(l);
   }

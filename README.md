@@ -12,7 +12,7 @@ A small accounting app that runs in the browser. No server, no build step. Your 
 - Upload a bill (PDF or photo) and have it read into a draft bill, by Claude or on the device
 - A help panel that answers questions about using the app and, if you allow it, reads your books to point out likely mistakes
 - Suggested contact and account when reconciling; contacts created from bills and bank lines when the name is clear, flagged when not
-- Bank accounts in any currency, CSV statement import, reconcile screen
+- Bank accounts in any currency, CSV statement import (Wise statements are recognised with no column setup), reconcile screen
 - Multi-currency with daily exchange rates filled in for you, and realised exchange gain or loss on payment
 - Double-entry ledger, manual journals, lock date
 - Dashboard with eight charts (cash in and out, profit, bank balance, cash expected, ageing, top costs, top customers, income by account), last 12 months or this financial year
@@ -45,7 +45,7 @@ node tests/e2e/smoke.mjs
 node tests/e2e/uat.mjs
 ```
 
-The first runs the accounting, sync, email, bill-reading and helper logic in Node, including one regression test per bug found so far. The second drives one long everyday flow in a headless browser. The third is the acceptance run: 59 named steps across every feature area, with stand-ins for Google Drive, Gmail and the rate service, reporting each step as PASS or FAIL. Both browser runs need Playwright.
+The first runs the accounting, sync, email, bill-reading and helper logic in Node, including one regression test per bug found so far. The second drives one long everyday flow in a headless browser. The third is the acceptance run: 60 named steps across every feature area, with stand-ins for Google Drive, Gmail and the rate service, reporting each step as PASS or FAIL. Both browser runs need Playwright.
 
 ## Things to know
 

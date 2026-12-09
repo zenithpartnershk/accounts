@@ -598,6 +598,41 @@ try {
     await page.locator('tr', { hasText: 'Nobody' }).waitFor({ state: 'detached' });
   });
 
+  await step('Wise statement: recognised with no column setup, fee coded to Bank Fees, second import adds nothing', async () => {
+    const dmy = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`; };
+    const wise = `"TransferWise ID",Date,"Date Time",Amount,Currency,Description,"Payment Reference","Running Balance","Exchange From","Exchange To","Exchange Rate","Payer Name","Payee Name","Payee Account Number",Merchant,"Card Last Four Digits","Card Holder Full Name",Attachment,Note,"Total fees","Exchange To Amount","Transaction Type","Transaction Details Type"
+TRANSFER-91,${dmy(1)},"${dmy(1)} 06:01:09.587",75.00,USD,"Received money from WISE PAYER LTD with reference W-1","W-1",1234.56,,,,WISE PAYER LTD,,,,,,,,0.00,,CREDIT,DEPOSIT
+TRANSFER-90,${dmy(2)},"${dmy(2)} 00:10:15.648",-40.00,USD,"Sent money to Wise Payee (fee: 1.31 USD)",,1159.56,USD,SGD,1.29,,"Wise Payee","(7171) 1",,,,,,1.31,51.60,DEBIT,TRANSFER
+FEE-TRANSFER-90,${dmy(2)},"${dmy(2)} 00:10:15.647",-1.31,USD,"Wise Charges for: TRANSFER-90",,1199.56,,,,,Wise,,,,,,,0,,DEBIT,TRANSFER
+TRANSFER-80,${dmy(3)},"${dmy(3)} 09:00:00.000",20.00,EUR,"Received money from Euro Client",,20.00,,,,Euro Client,,,,,,,,0.00,,CREDIT,DEPOSIT
+`;
+    const file = { name: 'statement_1_USD.csv', mimeType: 'text/csv', buffer: Buffer.from(wise) };
+    await go('bank'); await page.locator('.tile', { hasText: 'USD Account' }).click();
+    await page.getByRole('button', { name: 'Import statement' }).click();
+    await page.locator('input[type=file]').setInputFiles(file);
+    await page.getByText('Wise statement recognised').waitFor();
+    assert.equal(await dialog().locator('label.field', { hasText: 'Date column' }).count(), 0);   // no column pickers
+    assert.match(await dialog().innerText(), /1 Wise fee is on its own line/);
+    assert.match(await dialog().innerText(), /balance of 1,234\.56 USD/);
+    assert.match(await dialog().innerText(), /1 row is in EUR, not USD/);
+    await page.getByText('3 new lines').waitFor();
+    await dialog().getByRole('button', { name: 'Import', exact: true }).click();
+    await page.getByText('Reconcile (3)').waitFor();
+    const fee = page.locator('.recon', { hasText: 'Wise fee for TRANSFER-90' });
+    assert.equal(await field('Account', fee).evaluate((el) => el.selectedOptions[0].textContent), '6050 Bank Fees');
+    await fee.getByRole('button', { name: 'Save and reconcile' }).click();
+    await page.getByText('Reconcile (2)').waitFor();
+    // The same file again: nothing new, even though one line is now reconciled.
+    await page.getByRole('button', { name: 'Import statement' }).click();
+    await page.locator('input[type=file]').setInputFiles(file);
+    await page.getByText('0 new lines, 3 already imported').waitFor();
+    assert.ok(await dialog().getByRole('button', { name: 'Import', exact: true }).isDisabled());
+    await dialog().getByRole('button', { name: 'Cancel' }).click();
+    // Clear the two open lines so later steps see a clean account.
+    await page.getByRole('button', { name: 'Statement lines' }).click();
+    for (const t of ['WISE PAYER LTD', 'Wise Payee']) await page.locator('tr', { hasText: t }).getByRole('button', { name: /Delete|×/ }).click();
+  });
+
   await step('Accounts: add, duplicate code refused, used account cannot be deleted but can be archived', async () => {
     await go('accounts');
     await page.getByRole('button', { name: 'New account' }).click();

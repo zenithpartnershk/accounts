@@ -4,7 +4,7 @@ import { update, uid, today } from '../store/store.js';
 import { convert } from '../core/money.js';
 import { bankCurrency } from '../core/accounts.js';
 import { balances, accountTransactions } from '../core/reports.js';
-import { parseCsv, guessMapping, rowsToLines, dedupe } from '../core/csv.js';
+import { parseCsv, guessMapping, rowsToLines, dedupe, detectWise, wiseToLines } from '../core/csv.js';
 import { suggest, matchedKeys } from '../core/matching.js';
 import { contactForLine, accountForLine } from '../core/suggest.js';
 import { validateBankTxn, validateTransfer, validatePayment, checkLock } from '../core/validate.js';
@@ -331,11 +331,13 @@ function ImportModal({ acct, onClose }) {
   const cur = acct.currency || base();
   const [rows, setRows] = useState(null);
   const [m, setM] = useState(null);
+  const [wise, setWise] = useState(false);
 
   const load = (file) => act(async () => {
     const parsed = parseCsv(await file.text());
     if (parsed.length < 1) throw new Error('That file has no rows.');
     setRows(parsed);
+    setWise(detectWise(parsed));
     const width = Math.max(...parsed.map((r) => r.length));
     const saved = acct.csvMapping;
     setM(saved && [saved.date, saved.amount, saved.debit, saved.credit].every((i) => i === null || i < width) ? saved : guessMapping(parsed));
@@ -346,7 +348,7 @@ function ImportModal({ acct, onClose }) {
   const colSelect = (key, allowNone) => html`<select value=${m[key] ?? ''} onChange=${(e) => setM({ ...m, [key]: e.target.value === '' ? null : +e.target.value })}>
     ${allowNone && html`<option value="">(none)</option>`}${cols.map((i) => html`<option value=${i}>${colName(i)}</option>`)}</select>`;
   const split = m && m.amount === null;
-  const result = rows && m ? rowsToLines(rows, m, cur) : null;
+  const result = rows && m ? (wise ? wiseToLines(rows, cur) : rowsToLines(rows, m, cur)) : null;
   const existing = s.company.bankLines.filter((l) => l.bankAccountId === acct.id);
   const dd = result ? dedupe(existing, result.lines) : null;
 
@@ -354,7 +356,7 @@ function ImportModal({ acct, onClose }) {
     if (!dd.fresh.length) throw new Error('Nothing new to import.');
     await update((c) => {
       for (const l of dd.fresh) c.bankLines.push({ id: uid(), bankAccountId: acct.id, ...l, matches: [] });
-      c.accounts.find((a) => a.id === acct.id).csvMapping = m;
+      if (!wise) c.accounts.find((a) => a.id === acct.id).csvMapping = m;
     });
     toast(`Imported ${dd.fresh.length} line${dd.fresh.length === 1 ? '' : 's'}`);
     onClose();
@@ -362,7 +364,12 @@ function ImportModal({ acct, onClose }) {
 
   return html`<${Modal} wide title=${`Import statement: ${acct.name}`} onClose=${onClose}>
     <${Field} label="CSV file from your bank"><input type="file" accept=".csv,text/csv,text/plain" onChange=${(e) => e.target.files[0] && load(e.target.files[0])} /><//>
-    ${rows && m && html`
+    ${rows && m && wise && html`
+      <p class="mail-ok"><strong>Wise statement recognised.</strong> Columns are set for you. ${result.fees ? `${result.fees} Wise fee${result.fees === 1 ? ' is' : 's are'} on ${result.fees === 1 ? 'its' : 'their'} own line${result.fees === 1 ? '' : 's'}, so each payment keeps its full amount. ` : ''}${
+        result.closing ? `Wise shows a balance of ${fmt(result.closing.amount, cur)} ${cur} after the last line (${fmtDate(result.closing.date)}).` : ''}
+        ${' '}<button class="link" onClick=${() => setWise(false)}>Set columns by hand</button></p>
+      ${result.other.count > 0 && html`<p class="warn">${result.other.count} row${result.other.count === 1 ? ' is' : 's are'} in ${result.other.currencies.join(', ')}, not ${cur}, and will not be imported. Import that file into the bank account for that currency.</p>`}`}
+    ${rows && m && !wise && html`
       <div class="form-grid">
         <label class="check"><input type="checkbox" checked=${m.hasHeader} onChange=${(e) => setM({ ...m, hasHeader: e.target.checked })} /><span>First row is a heading</span></label>
         <${Field} label="Date column">${colSelect('date')}<//>
@@ -378,6 +385,8 @@ function ImportModal({ acct, onClose }) {
           onChange=${(e) => setM({ ...m, description: e.target.checked ? [...m.description, i].sort((a, b) => a - b) : m.description.filter((x) => x !== i) })} /><span>${colName(i)}</span></label>`)}</div><//>
         <label class="check"><input type="checkbox" checked=${m.flip} onChange=${(e) => setM({ ...m, flip: e.target.checked })} /><span>Flip signs (my bank shows money out as plus)</span></label>
       </div>
+      `}
+    ${rows && m && html`
       <h3>Preview</h3>
       ${result.lines.length ? html`<table class="grid"><thead><tr><th>Date</th><th>Description</th><th>Reference</th><th class="num">Money in</th><th class="num">Money out</th></tr></thead>
         <tbody>${result.lines.slice(0, 6).map((l, i) => html`<tr key=${i}><td>${fmtDate(l.date)}</td><td>${l.description}</td><td>${l.reference}</td>

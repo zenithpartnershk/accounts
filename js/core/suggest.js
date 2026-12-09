@@ -106,6 +106,10 @@ export function accountForLine(company, line, contactId) {
     const doc = [...company.invoices].reverse().find((i) => i.kind === (kind === 'spend' ? 'bill' : 'sale') && !i.credit && i.status !== 'void' && i.contactId === contactId && ok(i.lines[0]?.accountId));
     if (doc) return { accountId: doc.lines[0].accountId, why: `same as this contact's last ${kind === 'spend' ? 'bill' : 'invoice'}` };
   }
+  if (/^Wise fee\b/.test(line.description || '')) {
+    const fee = company.accounts.find((x) => x.code === '6050' && !x.archived) || company.accounts.find((x) => x.type === 'expense' && /bank (fees|charges)/i.test(x.name) && !x.archived);
+    if (fee) return { accountId: fee.id, why: 'a Wise fee' };
+  }
   const text = `${line.description || ''} ${line.reference || ''}`;
   const name = nameFromBankText(text).name;
   const key = clean(text).toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim();

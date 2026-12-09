@@ -11,6 +11,8 @@ import { sysAccount } from '../js/core/accounts.js';
 import { newCompany, migrate } from '../js/store/schema.js';
 import { stepDate, runRecurring, takeNumber, fillPlaceholders, previewRecurring } from '../js/core/recurring.js';
 import { invoiceEmail, parseEmails, buildRawEmail } from '../js/core/email.js';
+import { detectWise, wiseToLines } from '../js/core/csv.js';
+import { accountForLine } from '../js/core/suggest.js';
 
 const acc = (c, code) => c.accounts.find((a) => a.code === code).id;
 
@@ -503,4 +505,47 @@ test('repeating invoice Cc: parsed, checked, copied onto each invoice and into t
   c.recurring[0].autoEmail = false; c.recurring[0].nextDate = '2026-04-01';
   runRecurring(c, '2026-04-01', () => 'later');
   assert.equal(c.invoices.find((i) => i.id === 'later').emailCc, undefined);
+});
+
+// Made-up rows in the layout of a real Wise balance statement (newest first, fees on their own rows).
+const WISE = `"TransferWise ID",Date,"Date Time",Amount,Currency,Description,"Payment Reference","Running Balance","Exchange From","Exchange To","Exchange Rate","Payer Name","Payee Name","Payee Account Number",Merchant,"Card Last Four Digits","Card Holder Full Name",Attachment,Note,"Total fees","Exchange To Amount","Transaction Type","Transaction Details Type"
+TRANSFER-900,05-03-2026,"05-03-2026 06:01:09.587",1500.00,USD,"Received money from ACME LTD with reference INV-7","INV-7",3381.07,,,,ACME LTD,,,,,,,,0.00,,CREDIT,DEPOSIT
+TRANSFER-800,04-03-2026,"04-03-2026 00:10:15.648",-398.68,USD,"Sent money to Paper Supplies (fee: 1.31 USD)",PS-22,1881.07,USD,SGD,1.29135,,"Paper Supplies","(7171) 1234",,,,,,1.31,514.84,DEBIT,TRANSFER
+FEE-TRANSFER-800,04-03-2026,"04-03-2026 00:10:15.647",-1.31,USD,"Wise Charges for: TRANSFER-800",PS-22,2279.75,,,,,Wise,,,,,,,0,,DEBIT,TRANSFER
+BALANCE-700,03-03-2026,"03-03-2026 13:26:44.466",-1000.00,USD,"Moved 1,000.00 USD to Rainy day",,2281.06,,,,,,,,,,,,0.00,,DEBIT,CONVERSION
+TRANSFER-601,02-03-2026,"02-03-2026 10:00:01.000",-50.00,USD,"Sent money to Twin Co",,3281.06,,,,,"Twin Co",99,,,,,,0.00,,DEBIT,TRANSFER
+TRANSFER-600,02-03-2026,"02-03-2026 10:00:00.000",-50.00,USD,"Sent money to Twin Co",,3331.06,,,,,"Twin Co",99,,,,,,0.00,,DEBIT,TRANSFER
+TRANSFER-500,01-03-2026,"01-03-2026 09:00:00.000",20.00,EUR,"Received money from Euro Client",,20.00,,,,Euro Client,,,,,,,,0.00,,CREDIT,DEPOSIT
+bad,not a date,,1,USD,x,,,,,,,,,,,,,,0,,DEBIT,TRANSFER
+`;
+
+test('Wise statement: recognised, read oldest first, fees separate, other currencies left out, no repeats', () => {
+  const rows = parseCsv(WISE);
+  assert.equal(detectWise(rows), true);
+  assert.equal(detectWise(parseCsv('Date,Details,Amount\n01/03/2026,x,5\n')), false);
+  const r = wiseToLines(rows, 'USD');
+  assert.deepEqual(r.lines.map((l) => [l.date, l.amount, l.description, l.reference, l.externalId]), [
+    ['2026-03-02', -5000, 'Twin Co', '', 'TRANSFER-600'],
+    ['2026-03-02', -5000, 'Twin Co', '', 'TRANSFER-601'],
+    ['2026-03-03', -100000, 'Wise: Moved 1,000.00 USD to Rainy day', '', 'BALANCE-700'],
+    ['2026-03-04', -131, 'Wise fee for TRANSFER-800', 'PS-22', 'FEE-TRANSFER-800'],
+    ['2026-03-04', -39868, 'Paper Supplies (514.84 SGD at 1.29135)', 'PS-22', 'TRANSFER-800'],
+    ['2026-03-05', 150000, 'ACME LTD', 'INV-7', 'TRANSFER-900'],
+  ]);
+  assert.equal(r.fees, 1);
+  assert.deepEqual(r.other, { count: 1, currencies: ['EUR'] });
+  assert.deepEqual(r.errors, [9]);
+  assert.deepEqual(r.closing, { date: '2026-03-05', amount: 338107 });
+  // The lines add up to Wise's own running balance: opening 3,381.06 before the first row.
+  assert.equal(r.lines.reduce((t, l) => t + l.amount, 0), 338107 - 338106);
+  // Importing an overlapping file adds nothing, and the two same-day twins are both kept the first time.
+  const first = dedupe([], r.lines);
+  assert.equal(first.fresh.length, 6);
+  assert.deepEqual(dedupe(first.fresh, r.lines), { fresh: [], skipped: 6 });
+  // A line imported by hand before (no Wise ID) does not block the Wise line, and other banks keep the old rule.
+  const plain = rowsToLines(parseCsv('Date,Details,Amount\n01/03/2026,x,5\n01/03/2026,x,5\n'), guessMapping(parseCsv('Date,Details,Amount\n01/03/2026,x,5\n')), 'USD').lines;
+  assert.equal(dedupe([plain[0]], plain).fresh.length, 1);
+  // The fee line is coded to Bank Fees.
+  const c = fixture();
+  assert.deepEqual(accountForLine(c, { id: 'x', ...r.lines[3] }, null), { accountId: acc(c, '6050'), why: 'a Wise fee' });
 });
