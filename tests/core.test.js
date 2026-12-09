@@ -501,10 +501,23 @@ test('repeating invoice Cc: parsed, checked, copied onto each invoice and into t
   assert.equal(mail.cc, 'boss@acme.test, finance@acme.test');
   const text = Buffer.from(buildRawEmail({ ...mail, attachments: [{ name: mail.attachName, mime: 'application/pdf', base64: 'JVBERi0=' }] }), 'base64url').toString('utf8');
   assert.match(text, /^To: billing@acme\.test\r\nCc: boss@acme\.test, finance@acme\.test\r\n/);
-  // A rule without auto email puts no Cc on its invoices.
+  // Cc and the rule's own wording travel with the invoice even without auto email, so a send by hand uses them.
   c.recurring[0].autoEmail = false; c.recurring[0].nextDate = '2026-04-01';
+  c.recurring[0].email = { subject: '', body: 'Dear [Contact], [Month] is not an email word. Total [Total].' };
+  const own = previewRecurring(c, c.recurring[0]);
+  assert.equal(own.email.subject, 'Invoice INV-0002 from Test Co');            // empty subject follows Settings
+  assert.match(own.email.html, /Dear Acme Ltd, \[Month\] is not an email word\. Total 1,000\.00\./);
+  assert.ok(own.notes.some((n) => /\[Month\]/.test(n)));                        // unfilled brackets in the rule's own wording are caught
   runRecurring(c, '2026-04-01', () => 'later');
-  assert.equal(c.invoices.find((i) => i.id === 'later').emailCc, undefined);
+  const later = c.invoices.find((i) => i.id === 'later');
+  assert.deepEqual(later.emailCc, ['boss@acme.test', 'BILLING@acme.test', 'finance@acme.test']);
+  assert.match(invoiceEmail(c, analyse(c).docs.get('later')).html, /Dear Acme Ltd/);
+  assert.equal(c.invoices.find((i) => i.id === 'real').emailText, undefined);   // a rule with no wording of its own stores none
+  // A bill never carries either.
+  c.recurring[0].template.kind = 'bill'; c.recurring[0].nextDate = '2026-05-01';
+  runRecurring(c, '2026-05-01', () => 'bill');
+  assert.equal(c.invoices.find((i) => i.id === 'bill').emailCc, undefined);
+  assert.equal(c.invoices.find((i) => i.id === 'bill').emailText, undefined);
 });
 
 // Made-up rows in the layout of a real Wise balance statement (newest first, fees on their own rows).

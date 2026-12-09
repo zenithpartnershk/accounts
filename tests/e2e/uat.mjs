@@ -886,12 +886,15 @@ TRANSFER-80,${dmy(3)},"${dmy(3)} 09:00:00.000",20.00,EUR,"Received money from Eu
     await errorToast('not-an-address');
     assert.equal(await field('Cc').getAttribute('aria-invalid'), 'true');
     await field('Cc').fill('boss@one.test, finance@one.test');
+    await field('Message').fill('Dear [Contact], retainer for this month attached. Total [Total].');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await answer('Create them');
     await expectMail(sent + 1);
     const m = decodeMail(drive.mail.at(-1));
     assert.match(m.head, /^To: one@example\.com\r\nCc: boss@one\.test, finance@one\.test\r\n/);
     assert.equal(m.head.match(/^Cc:/gm).length, 1);
+    assert.match(m.message, /Dear Client One, retainer for this month attached\. Total 3,000\.00\./);
+    assert.match(m.head, /Subject: Invoice UAT-\d+ from UAT Co/);       // subject left alone follows Settings
     assert.equal(m.pdf.subarray(0, 5).toString(), '%PDF-');
     assert.equal((await inspectPdf(m.pdf)).pages, 1);
   });
@@ -925,9 +928,17 @@ TRANSFER-80,${dmy(3)},"${dmy(3)} 09:00:00.000",20.00,EUR,"Received money from Eu
     await field('To').selectOption({ label: 'Client One' });
     await page.locator('.mail-head', { hasText: 'one@example.com' }).waitFor();
     assert.match(await page.locator('.mail-head').innerText(), /Invoice .* from UAT Co/);
-    await field('Create as').selectOption('approved');
-    await field('Cc').fill('boss@one.test, finance@one.test');
+    await field('Cc').fill('boss@one.test, finance@one.test');          // Cc and wording are there without turning auto email on
     await page.locator('.mail-head', { hasText: 'boss@one.test, finance@one.test' }).waitFor();
+    assert.match(await field('Message').inputValue(), /^Hi \[Contact\],/);   // starts from the company wording
+    await field('Subject').fill('Your [Type] [Number], with thanks');
+    await field('Message').fill('Dear [Contact],\n\nThis month: [Total]. Kind regards.');
+    await page.locator('.mail-head', { hasText: /Your invoice UAT-\d+, with thanks/ }).waitFor();
+    await page.locator('.email-sample', { hasText: 'Dear Client One,' }).first().waitFor();
+    assert.match(await page.locator('.email-sample').first().innerText(), /This month: 1,500\.00\. Kind regards\./);
+    await page.getByRole('button', { name: 'Use the company wording' }).click();
+    await page.locator('.email-sample', { hasText: 'Hi Client One,' }).first().waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Use the company wording' }).count(), 0);
     assert.match(await page.locator('.mail-head').innerText(), /attached\s+Invoice UAT-\d+\.pdf/i);
     const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download sample PDF' }).click()]);
     const file = await dl.path();

@@ -82,7 +82,9 @@ export function runRecurring(company, today, uid, rateFor = () => undefined) {
         currency: t.currency, rate, taxMode: t.taxMode, reference: fillPlaceholders(t.reference, date),
         status: locked ? 'draft' : r.createAs,
         ...(r.autoEmail && t.kind === 'sale' ? { emailPending: true } : {}),
-        ...(r.autoEmail && t.kind === 'sale' && parseEmails(r.cc).list.length ? { emailCc: parseEmails(r.cc).list } : {}),
+        // Cc and wording travel with the invoice, so a send by hand uses them too.
+        ...(t.kind === 'sale' && parseEmails(r.cc).list.length ? { emailCc: parseEmails(r.cc).list } : {}),
+        ...(t.kind === 'sale' && (r.email?.subject?.trim() || r.email?.body?.trim()) ? { emailText: { subject: (r.email.subject || '').trim(), body: (r.email.body || '').trim() } } : {}),
         ...(payIds.length ? { paymentProfileIds: payIds, paymentDetails: paymentText(company, payIds) } : {}),
         lines: t.lines.map((l) => ({ ...l, description: fillPlaceholders(l.description, date) })),
       });
@@ -108,7 +110,7 @@ export function previewRecurring(company, r) {
   const email = invoiceEmail(sandbox, d);
   const tpl = emailTemplate(company);
   // Text in [brackets] that was not filled in is almost always a typo such as [Contacts].
-  const left = [...new Set([email.subject, fillEmail(tpl.body, sandbox, d), inv.reference, ...inv.lines.map((l) => l.description)]
+  const left = [...new Set([email.subject, fillEmail(inv.emailText?.body || tpl.body, sandbox, d), inv.reference, ...inv.lines.map((l) => l.description)]
     .flatMap((t) => String(t || '').match(/\[[a-z ]+\]/gi) || []))];
   const notes = [];
   if (!email.to) notes.push('This contact has no email address. Add one in Contacts.');

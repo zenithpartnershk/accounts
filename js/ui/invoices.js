@@ -505,6 +505,11 @@ export function RepeatingEditor({ id }) {
   const live = useLiveRate({ from: t.currency, to: c.settings.baseCurrency, date: today(), skipFirst: !isNew },
     (rate) => setR((rr) => ({ ...rr, template: { ...rr.template, rate } })));
   const contact = c.contacts.find((x) => x.id === t.contactId);
+  const tplMail = emailTemplate(c);
+  const mailText = { subject: r.email?.subject || tplMail.subject, body: r.email?.body || tplMail.body };
+  const [mailDraft, setMailDraft] = useState(mailText);     // what is in the boxes, so a box can be emptied while typing
+  const setMail = (k, v) => { setMailDraft({ ...mailDraft, [k]: v }); setR({ ...r, email: { subject: r.email?.subject || '', body: r.email?.body || '', [k]: v === tplMail[k] ? '' : v } }); };
+  const ownWording = !!(r.email?.subject || r.email?.body);
 
   const save = () => act(async () => {
     const { payPick, ...tpl } = r.template; // payPick only tells the form that "Choose accounts" is open
@@ -515,6 +520,12 @@ export function RepeatingEditor({ id }) {
     const cc = parseEmails(next.cc);
     if (cc.bad.length) { const e = new Error(`These Cc addresses do not look right: ${cc.bad.join(', ')}. Separate addresses with commas.`); e.field = 'cc'; throw e; }
     next.cc = cc.list.join(', ');
+    // Wording equal to the company's own is not stored, so later changes in Settings still reach this invoice.
+    const own = { subject: mailDraft.subject.trim(), body: mailDraft.body.trim() };
+    if (!own.subject) { const e = new Error('The email needs a subject.'); e.field = 'emailSubject'; throw e; }
+    if (!own.body) { const e = new Error('The email needs a message.'); e.field = 'emailBody'; throw e; }
+    if (own.subject === tplMail.subject && own.body === tplMail.body) delete next.email;
+    else next.email = { subject: own.subject === tplMail.subject ? '' : own.subject, body: own.body === tplMail.body ? '' : own.body };
     if (next.active && next.nextDate <= today() && !(await ask({ title: 'Create invoices now?', yes: 'Create them',
       body: `The next date is today or earlier, so invoices up to today will be created now${next.autoEmail ? (canSendMail() ? ' and emailed' : '. They will be emailed once Google is connected with email on') : ''}.` }))) return;
     await update((co) => {
@@ -553,8 +564,6 @@ export function RepeatingEditor({ id }) {
       ${r.createAs === 'approved' && t.kind === 'sale' && html`<label class="check wide"><input type="checkbox" checked=${r.autoEmail} onChange=${(e) => setR({ ...r, autoEmail: e.target.checked })} />
         <span>Email each invoice to ${contact?.email || 'the contact'} when it is created
           <span class="hint">Sends from your Gmail the next time the app is open and connected to Google. Invoices more than a week late wait for you to send them by hand.</span></span></label>`}
-      ${r.createAs === 'approved' && t.kind === 'sale' && html`<${Field} label="Cc (optional)" name="cc" class="wide" hint="Everyone listed gets a copy of each invoice email. Separate addresses with commas.">
-        <input type="text" inputmode="email" autocomplete="off" value=${r.cc || ''} placeholder="finance@client.com, manager@client.com" onInput=${(e) => setR({ ...r, cc: e.target.value })} /><//>`}
     </div>
     <div class="card form-grid">
       <${Field} label="Type"><select value=${t.kind} onChange=${(e) => setT({ ...t, kind: e.target.value })}><option value="sale">Invoice</option><option value="bill">Bill</option></select><//>
@@ -576,6 +585,18 @@ export function RepeatingEditor({ id }) {
     </div>
     <div class="card"><${LinesEditor} doc=${t} set=${setT} currency=${t.currency} />
       <p class="muted">Write [Month] or [Year] in a description or reference and it becomes the invoice month and year, e.g. "Retainer [Month] [Year]".</p></div>
-    ${t.kind === 'sale' && html`<div class="card"><h3>Sample email</h3><${EmailSample} r=${r} /></div>`}
+    ${t.kind === 'sale' && html`<div class="card"><div class="card-head"><h3>Email for this repeating invoice</h3>
+        ${ownWording && html`<button onClick=${() => { setMailDraft({ subject: tplMail.subject, body: tplMail.body }); const { email, ...rest } = r; setR(rest); }}>Use the company wording</button>`}</div>
+      <p class="muted">${ownWording ? 'This repeating invoice has its own wording.' : 'This is the company wording from Settings. Change it here and only this repeating invoice is affected.'}
+        ${' '}Words in [brackets] are filled in: [Contact] [Contact Company] [Type] [Number] [Total] [Amount Due] [Currency] [Date] [Due Date] [Reference] [Company].</p>
+      <div class="form-grid">
+        <${Field} label="Cc (optional)" name="cc" class="wide" hint="Everyone listed gets a copy of each invoice email. Separate addresses with commas.">
+          <input type="text" inputmode="email" autocomplete="off" value=${r.cc || ''} placeholder="finance@client.com, manager@client.com" onInput=${(e) => setR({ ...r, cc: e.target.value })} /><//>
+        <${Field} label="Subject" name="emailSubject" class="wide"><input value=${mailDraft.subject} onInput=${(e) => setMail('subject', e.target.value)} /><//>
+        <${Field} label="Message" name="emailBody" class="wide"><textarea rows="7" value=${mailDraft.body} onInput=${(e) => setMail('body', e.target.value)} /><//>
+      </div>
+      <p class="muted">The Cc list and this wording are used when the invoice is emailed automatically, and also when you press Email on an invoice this made.</p>
+    </div>
+    <div class="card"><h3>Sample email</h3><${EmailSample} r=${r} /></div>`}
   <//>`;
 }

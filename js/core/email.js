@@ -149,6 +149,9 @@ export function buildRawEmail({ to, cc, bcc, subject, html, inline = [], attachm
 export function invoiceEmail(company, d) {
   const contact = company.contacts.find((c) => c.id === d.inv.contactId) || {};
   const tpl = emailTemplate(company);
+  // An invoice made by a repeating invoice can carry its own wording; anything left empty follows Settings.
+  if (d.inv.emailText?.subject) tpl.subject = d.inv.emailText.subject;
+  if (d.inv.emailText?.body) tpl.body = d.inv.emailText.body;
   const message = `<div style="font-family:Inter,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#222;margin-bottom:28px">${nl(fillEmail(tpl.body, company, d))}</div>`;
   const logo = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(company.settings.logo || '');
   const asPdf = tpl.sendAs === 'pdf';
