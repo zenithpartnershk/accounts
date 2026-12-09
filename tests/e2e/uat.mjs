@@ -915,6 +915,43 @@ TRANSFER-80,${dmy(3)},"${dmy(3)} 09:00:00.000",20.00,EUR,"Received money from Eu
     if (shots) for (const [i, png] of look.images.entries()) fs.writeFileSync(`${shots}/long-invoice-p${i + 1}.png`, Buffer.from(png.split(',')[1], 'base64'));
   });
 
+  await step('Contact has its own email wording and Cc, used when an invoice is emailed', async () => {
+    await go('contacts');
+    await page.locator('tr', { hasText: 'Client One' }).first().click();
+    await field('Always Cc', dialog()).fill('cfo@one.test, nope');
+    await field('Message', dialog()).fill('Dear [Contact], a note just for you. [Total] due [Due Date].');
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await errorToast('nope');
+    assert.equal(await field('Always Cc', dialog()).getAttribute('aria-invalid'), 'true');
+    await field('Always Cc', dialog()).fill('cfo@one.test');
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await toast('Saved');
+    // A repeating invoice for this contact starts from the contact's wording and shows their Cc.
+    await go('repeating/new');
+    await field('To').selectOption({ label: 'Client One' });
+    assert.match(await field('Message').inputValue(), /^Dear \[Contact\], a note just for you/);
+    await page.getByText('Also copied, from this contact: cfo@one.test').waitFor();
+    await page.getByText(/This is the wording saved on Client One/).waitFor();
+    await fillLine(0, { desc: 'x', price: '10', account: '4000 Sales' });
+    await page.locator('.mail-head', { hasText: 'cfo@one.test' }).waitFor();
+    // An ordinary invoice emailed by hand uses it too.
+    await newDoc('sales/new', { contact: 'Client One', date: TODAY, lines: [{ desc: 'Own wording', qty: '1', price: '250', account: '4000 Sales' }], taxMode: 'none' });
+    await approve();
+    await more('Email');
+    assert.match(await answer('Send'), /with a copy to cfo@one\.test/);
+    await toast('Email sent');
+    const m = decodeMail(drive.mail.at(-1));
+    assert.match(m.head, /^To: one@example\.com\r\nCc: cfo@one\.test\r\n/);
+    assert.match(m.message, /Dear Client One, a note just for you\. 250\.00 due/);
+    // Put the contact back so later steps see the company wording.
+    await go('contacts');
+    await page.locator('tr', { hasText: 'Client One' }).first().click();
+    await field('Always Cc', dialog()).fill('');
+    await dialog().getByRole('button', { name: 'Use the company wording' }).click();
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await toast('Saved');
+  });
+
   await step('Repeating invoice shows a sample of the email, and flags a contact with no address', async () => {
     await go('repeating');      // the previous step left a half-filled form open at repeating/new
     await go('repeating/new');

@@ -562,3 +562,29 @@ test('Wise statement: recognised, read oldest first, fees separate, other curren
   const c = fixture();
   assert.deepEqual(accountForLine(c, { id: 'x', ...r.lines[3] }, null), { accountId: acc(c, '6050'), why: 'a Wise fee' });
 });
+
+test('email wording and Cc per contact: contact beats Settings, a repeating invoice beats the contact, Cc lists add up', () => {
+  const c = fixture();
+  c.settings.email = { subject: 'Company subject [Number]', body: 'Company body for [Contact].' };
+  Object.assign(c.contacts[0], { email: 'billing@acme.test', emailCc: 'cfo@acme.test, billing@acme.test', emailSubject: 'Acme: [Type] [Number]', emailBody: 'Dear Acme team, [Total] is due [Due Date].' });
+  c.contacts.push({ id: 'plain', name: 'Plain Co', email: 'p@plain.test', emailBody: 'Plain body only.' });
+  c.invoices.push(invoice(c, { id: 'a' }), invoice(c, { id: 'b', contactId: 'plain' }),
+    invoice(c, { id: 'r', emailCc: ['pm@acme.test', 'CFO@acme.test'], emailText: { subject: '', body: 'Rule body.' } }));
+  const mail = (id) => invoiceEmail(c, analyse(c).docs.get(id));
+  assert.equal(mail('a').subject, 'Acme: invoice A');
+  assert.match(mail('a').html, /Dear Acme team, 100\.00 is due 31 May 2026\./);
+  assert.equal(mail('a').cc, 'cfo@acme.test');                         // the main address is not repeated on Cc
+  assert.equal(mail('b').subject, 'Company subject B');               // empty box on the contact follows Settings
+  assert.match(mail('b').html, /Plain body only\./);
+  assert.equal(mail('b').cc, '');
+  assert.equal(mail('r').subject, 'Acme: invoice R');                 // rule left the subject alone: the contact's is used
+  assert.match(mail('r').html, /Rule body\./);
+  assert.equal(mail('r').cc, 'cfo@acme.test, pm@acme.test');          // both lists, no repeats
+  // The sample for a repeating invoice shows the same, and names a bad address saved on the contact.
+  c.contacts[0].emailCc = 'cfo@acme.test, broken';
+  const p = previewRecurring(c, { id: 'x', active: true, unit: 'month', every: 1, nextDate: '2026-06-01', createAs: 'draft', cc: 'pm@acme.test',
+    template: { kind: 'sale', contactId: 'cust', currency: 'HKD', rate: '1', taxMode: 'none', dueDays: 7, reference: '', lines: [{ description: 'R', qty: '1', unitPrice: 5000, accountId: acc(c, '4000'), taxRateId: null }] } });
+  assert.match(p.email.subject, /^Acme: invoice INV-/);
+  assert.equal(p.email.cc, 'cfo@acme.test, pm@acme.test');
+  assert.ok(p.notes.some((n) => /broken/.test(n)));
+});

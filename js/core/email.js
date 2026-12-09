@@ -71,10 +71,13 @@ export const DEFAULT_EMAIL = {
 };
 // Before the PDF option, the default wording said "below". Saved copies of that wording follow the new default.
 const OLD_DEFAULT_BODY = 'Hi [Contact],\n\nPlease find [Type] [Number] for [Currency] [Total] below. It is due on [Due Date].\n\nThanks,\n[Company]';
-export function emailTemplate(company) {
+// The wording for a company, or for one of its contacts: a contact's own subject or message, where set, wins over Settings.
+export function emailTemplate(company, contact) {
   const tpl = { ...DEFAULT_EMAIL, ...(company.settings.email || {}) };
   if (tpl.body === OLD_DEFAULT_BODY) tpl.body = tpl.sendAs === 'body' ? OLD_DEFAULT_BODY : DEFAULT_EMAIL.body;
   if (tpl.sendAs !== 'body') tpl.sendAs = 'pdf';
+  if (contact?.emailSubject?.trim()) tpl.subject = contact.emailSubject.trim();
+  if (contact?.emailBody?.trim()) tpl.body = contact.emailBody.trim();
   return tpl;
 }
 
@@ -148,15 +151,15 @@ export function buildRawEmail({ to, cc, bcc, subject, html, inline = [], attachm
 // sendAs 'body': the invoice sits under the message and the logo travels inline.
 export function invoiceEmail(company, d) {
   const contact = company.contacts.find((c) => c.id === d.inv.contactId) || {};
-  const tpl = emailTemplate(company);
-  // An invoice made by a repeating invoice can carry its own wording; anything left empty follows Settings.
+  const tpl = emailTemplate(company, contact);
+  // Order: the invoice's own wording (from a repeating invoice), then the contact's, then Settings.
   if (d.inv.emailText?.subject) tpl.subject = d.inv.emailText.subject;
   if (d.inv.emailText?.body) tpl.body = d.inv.emailText.body;
   const message = `<div style="font-family:Inter,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#222;margin-bottom:28px">${nl(fillEmail(tpl.body, company, d))}</div>`;
   const logo = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(company.settings.logo || '');
   const asPdf = tpl.sendAs === 'pdf';
   const to = contact.email || '';
-  const cc = parseEmails((d.inv.emailCc || []).join(',')).list.filter((x) => x.toLowerCase() !== to.toLowerCase()).join(', ');
+  const cc = parseEmails([contact.emailCc || '', ...(d.inv.emailCc || [])].join(',')).list.filter((x) => x.toLowerCase() !== to.toLowerCase()).join(', ');
   return {
     to, cc, bcc: tpl.bccSelf || '', sendAs: tpl.sendAs,
     subject: fillEmail(tpl.subject, company, d).replace(/^./, (c) => c.toUpperCase()),

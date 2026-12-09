@@ -9,7 +9,7 @@ import { bankCurrency } from '../core/accounts.js';
 import { addDays } from '../core/reports.js';
 import { validateInvoice, validatePayment, checkLock } from '../core/validate.js';
 import { takeNumber, stepDate, pickPaymentProfiles, profileIds, paymentText, previewRecurring } from '../core/recurring.js';
-import { invoiceHtml, docTitle, parseEmails, emailTemplate } from '../core/email.js';
+import { invoiceHtml, docTitle, parseEmails, emailTemplate, invoiceEmail } from '../core/email.js';
 import { invoicePdf } from '../store/pdf.js';
 
 const WORDS = { sale: { one: 'Invoice', many: 'Invoices', path: 'sales', credit: 'Credit note' }, bill: { one: 'Bill', many: 'Bills', path: 'bills', credit: 'Supplier credit' } };
@@ -248,7 +248,8 @@ export function InvoiceEditor({ kind, id }) {
 
   const email = async () => {
     const to = c.contacts.find((x) => x.id === doc.contactId)?.email;
-    if (!(await ask({ title: 'Email this invoice?', body: to ? `It will be sent from your Gmail to ${to}${(doc.emailCc || []).length ? `, with a copy to ${doc.emailCc.join(', ')}` : ''}. The invoice goes as ${emailTemplate(c).sendAs === 'pdf' ? 'a PDF attachment' : 'part of the email'}.` : 'This contact has no email address yet.', yes: 'Send' }))) return;
+    const mailCc = d ? invoiceEmail(c, d).cc : '';
+    if (!(await ask({ title: 'Email this invoice?', body: to ? `It will be sent from your Gmail to ${to}${mailCc ? `, with a copy to ${mailCc}` : ''}. The invoice goes as ${emailTemplate(c).sendAs === 'pdf' ? 'a PDF attachment' : 'part of the email'}.` : 'This contact has no email address yet.', yes: 'Send' }))) return;
     await act(async () => {
       await sendInvoiceEmail(doc.id);
       // Take the sent mark into the form, so a later Save cannot wipe it and cause a second send.
@@ -505,11 +506,12 @@ export function RepeatingEditor({ id }) {
   const live = useLiveRate({ from: t.currency, to: c.settings.baseCurrency, date: today(), skipFirst: !isNew },
     (rate) => setR((rr) => ({ ...rr, template: { ...rr.template, rate } })));
   const contact = c.contacts.find((x) => x.id === t.contactId);
-  const tplMail = emailTemplate(c);
-  const mailText = { subject: r.email?.subject || tplMail.subject, body: r.email?.body || tplMail.body };
-  const [mailDraft, setMailDraft] = useState(mailText);     // what is in the boxes, so a box can be emptied while typing
-  const setMail = (k, v) => { setMailDraft({ ...mailDraft, [k]: v }); setR({ ...r, email: { subject: r.email?.subject || '', body: r.email?.body || '', [k]: v === tplMail[k] ? '' : v } }); };
+  const tplMail = emailTemplate(c, contact);        // this contact's wording if they have their own, else the company's
+  const [typed, setTyped] = useState({});           // what is being typed, so a box can be emptied on the way to new text
+  const mailDraft = { subject: typed.subject ?? (r.email?.subject || tplMail.subject), body: typed.body ?? (r.email?.body || tplMail.body) };
+  const setMail = (k, v) => { setTyped({ ...typed, [k]: v }); setR({ ...r, email: { subject: r.email?.subject || '', body: r.email?.body || '', [k]: v === tplMail[k] ? '' : v } }); };
   const ownWording = !!(r.email?.subject || r.email?.body);
+  const fromContact = !!(contact?.emailSubject || contact?.emailBody);
 
   const save = () => act(async () => {
     const { payPick, ...tpl } = r.template; // payPick only tells the form that "Choose accounts" is open
@@ -586,12 +588,13 @@ export function RepeatingEditor({ id }) {
     <div class="card"><${LinesEditor} doc=${t} set=${setT} currency=${t.currency} />
       <p class="muted">Write [Month] or [Year] in a description or reference and it becomes the invoice month and year, e.g. "Retainer [Month] [Year]".</p></div>
     ${t.kind === 'sale' && html`<div class="card"><div class="card-head"><h3>Email for this repeating invoice</h3>
-        ${ownWording && html`<button onClick=${() => { setMailDraft({ subject: tplMail.subject, body: tplMail.body }); const { email, ...rest } = r; setR(rest); }}>Use the company wording</button>`}</div>
-      <p class="muted">${ownWording ? 'This repeating invoice has its own wording.' : 'This is the company wording from Settings. Change it here and only this repeating invoice is affected.'}
+        ${ownWording && html`<button onClick=${() => { setTyped({}); const { email, ...rest } = r; setR(rest); }}>${fromContact ? "Use this contact's wording" : 'Use the company wording'}</button>`}</div>
+      <p class="muted">${ownWording ? 'This repeating invoice has its own wording.' : fromContact ? `This is the wording saved on ${contact.name}, in Contacts. Change it here and only this repeating invoice is affected.` : 'This is the company wording from Settings. Change it here and only this repeating invoice is affected.'}
         ${' '}Words in [brackets] are filled in: [Contact] [Contact Company] [Type] [Number] [Total] [Amount Due] [Currency] [Date] [Due Date] [Reference] [Company].</p>
       <div class="form-grid">
         <${Field} label="Cc (optional)" name="cc" class="wide" hint="Everyone listed gets a copy of each invoice email. Separate addresses with commas.">
           <input type="text" inputmode="email" autocomplete="off" value=${r.cc || ''} placeholder="finance@client.com, manager@client.com" onInput=${(e) => setR({ ...r, cc: e.target.value })} /><//>
+        ${contact?.emailCc && html`<p class="muted wide">Also copied, from this contact: ${contact.emailCc}</p>`}
         <${Field} label="Subject" name="emailSubject" class="wide"><input value=${mailDraft.subject} onInput=${(e) => setMail('subject', e.target.value)} /><//>
         <${Field} label="Message" name="emailBody" class="wide"><textarea rows="7" value=${mailDraft.body} onInput=${(e) => setMail('body', e.target.value)} /><//>
       </div>

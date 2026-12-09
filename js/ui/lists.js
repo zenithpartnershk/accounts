@@ -1,5 +1,6 @@
 import { html, useState, useEffect, useRef, useStore, go, fmt, fmtDate, base, act, Money, Field, Modal, Empty, Page, AccountSelect, CurrencySelect, RowOpen, useDirty, saved, contactForm } from './lib.js';
 import { update, uid, today } from '../store/store.js';
+import { emailTemplate, parseEmails } from '../core/email.js';
 import { TYPES } from '../core/accounts.js';
 import { balances } from '../core/reports.js';
 import { validateJournal, checkLock } from '../core/validate.js';
@@ -45,9 +46,13 @@ function ContactModal({ contact, onClose, onSaved }) {
   const first = useRef(JSON.stringify(contact));
   const exists = s.company.contacts.some((x) => x.id === c.id);
   const set = (k) => (e) => setC({ ...c, [k]: e.target.value });
+  const company = emailTemplate(s.company);
   const save = () => act(async () => {
     if (!c.name.trim()) { const e = new Error('Name is missing.'); e.field = 'name'; throw e; }
-    const next = { ...c, name: c.name.trim() };
+    const cc = parseEmails(c.emailCc);
+    if (cc.bad.length) { const e = new Error(`These Cc addresses do not look right: ${cc.bad.join(', ')}. Separate addresses with commas.`); e.field = 'emailCc'; throw e; }
+    const next = { ...c, name: c.name.trim(), emailCc: cc.list.join(', '), emailSubject: (c.emailSubject || '').trim(), emailBody: (c.emailBody || '').trim() };
+    for (const k of ['emailCc', 'emailSubject', 'emailBody']) if (!next[k]) delete next[k];
     await update((co) => { const i = co.contacts.findIndex((x) => x.id === next.id); if (i >= 0) co.contacts[i] = next; else co.contacts.push(next); });
     onClose();
     onSaved?.(next.id);
@@ -69,6 +74,14 @@ function ContactModal({ contact, onClose, onSaved }) {
       <${Field} label="Tax number"><input value=${c.taxNumber || ''} onInput=${set('taxNumber')} /><//>
       <${Field} label="Address" class="wide"><textarea rows="3" value=${c.address || ''} onInput=${set('address')} /><//>
     </div>
+    <h3>Invoice emails to this contact</h3>
+    <p class="muted">Leave a box empty to use the company wording from Settings. Words in [brackets] are filled in, as in Settings.</p>
+    <div class="form-grid two">
+      <${Field} label="Always Cc (optional)" class="wide" name="emailCc" hint="Copied on every invoice email to this contact. Separate addresses with commas."><input type="text" inputmode="email" autocomplete="off" value=${c.emailCc || ''} placeholder="finance@client.com, manager@client.com" onInput=${set('emailCc')} /><//>
+      <${Field} label="Subject (optional)" class="wide"><input value=${c.emailSubject || ''} placeholder=${company.subject} onInput=${set('emailSubject')} /><//>
+      <${Field} label="Message (optional)" class="wide"><textarea rows="6" value=${c.emailBody || ''} placeholder=${company.body} onInput=${set('emailBody')} /><//>
+    </div>
+    ${(c.emailSubject || c.emailBody) && html`<p class="actions left"><button onClick=${() => setC({ ...c, emailSubject: '', emailBody: '' })}>Use the company wording</button></p>`}
     <div class="modal-foot">${exists && html`<button class="danger" onClick=${remove}>Delete</button>`}<span class="grow" />
       <button onClick=${onClose}>Cancel</button><button class="primary" onClick=${save}>Save</button></div>
   <//>`;

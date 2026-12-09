@@ -108,7 +108,7 @@ export function previewRecurring(company, r) {
   const inv = sandbox.invoices[0];
   const d = analyse(sandbox).docs.get(inv.id);
   const email = invoiceEmail(sandbox, d);
-  const tpl = emailTemplate(company);
+  const tpl = emailTemplate(company, company.contacts.find((x) => x.id === inv.contactId));
   // Text in [brackets] that was not filled in is almost always a typo such as [Contacts].
   const left = [...new Set([email.subject, fillEmail(inv.emailText?.body || tpl.body, sandbox, d), inv.reference, ...inv.lines.map((l) => l.description)]
     .flatMap((t) => String(t || '').match(/\[[a-z ]+\]/gi) || []))];
@@ -117,7 +117,7 @@ export function previewRecurring(company, r) {
   if (left.length) notes.push(`Text in brackets was not filled in: ${left.join(' ')}. Check the spelling in this invoice or in Settings, Invoice email.`);
   if (d.totals.total <= 0) notes.push('The total is zero or less.');
   if (!inv.paymentDetails) notes.push('No payment details will show on the invoice.');
-  const cc = parseEmails(r.cc);
+  const cc = parseEmails([r.cc || '', company.contacts.find((x) => x.id === inv.contactId)?.emailCc || ''].join(','));
   if (cc.bad.length) notes.push(`These Cc addresses do not look right and will be skipped: ${cc.bad.join(', ')}.`);
   if (email.sendAs === 'body' && !email.html.includes('cid:logo') && company.settings.logo) notes.push('The logo could not be attached.');
   return { inv, d, email, notes, logo: company.settings.logo || '' };

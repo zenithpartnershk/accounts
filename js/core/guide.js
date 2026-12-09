@@ -69,6 +69,7 @@ Foreign currency
 - A foreign bank account is not revalued automatically. To revalue, post a manual journal to that bank account (it changes only its home-currency value).
 
 Contacts, accounts, journals
+- Email wording has three levels. Settings > Invoice email is the company wording. A contact can have its own (Contacts, open the contact, "Invoice emails to this contact": Always Cc, Subject, Message; an empty box follows Settings). A repeating invoice can have its own again. The most specific one wins: repeating invoice, then contact, then Settings. Cc lists from the contact and the repeating invoice are added together.
 - Contacts holds customers and suppliers together. Each contact has a name (how it appears in lists), and optionally a company name and a recipient name. On an invoice the company name is printed (the contact name if there is none) with "Attn:" and the recipient under it. Invoice emails greet the recipient.
 - Accounts is the chart of accounts. New account adds one. Accounts in use cannot be deleted, only archived. System accounts (receivable, payable, tax, exchange, retained earnings) cannot be deleted.
 - Journals are manual double entries, for opening balances, accruals and corrections. Debits must equal credits.
