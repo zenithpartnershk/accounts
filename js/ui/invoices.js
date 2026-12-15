@@ -636,7 +636,7 @@ export function RepeatingEditor({ id }) {
     ${t.kind === 'sale' && html`<div class="card"><div class="card-head"><h3>Email for this repeating invoice</h3>
         ${ownWording && html`<button onClick=${() => { setTyped({}); const { email, ...rest } = r; setR(rest); }}>${fromContact ? "Use this contact's wording" : 'Use the company wording'}</button>`}</div>
       <p class="muted">${ownWording ? 'This repeating invoice has its own wording.' : fromContact ? `This is the wording saved on ${contact.name}, in Contacts. Change it here and only this repeating invoice is affected.` : 'This is the company wording from Settings. Change it here and only this repeating invoice is affected.'}
-        ${' '}Words in [brackets] are filled in: [Contact] [Contact Company] [Type] [Number] [Total] [Amount Due] [Currency] [Date] [Due Date] [Reference] [Company].</p>
+        ${' '}Words in [brackets] are filled in: [First Name] [Last Name] [Contact] [Contact Company] [Type] [Number] [Total] [Amount Due] [Currency] [Date] [Due Date] [Reference] [Company].</p>
       <div class="form-grid">
         <${Field} label="Cc (optional)" name="cc" class="wide" hint="Everyone listed gets a copy of each invoice email. Separate addresses with commas.">
           <input type="text" inputmode="email" autocomplete="off" value=${r.cc || ''} placeholder="finance@client.com, manager@client.com" onInput=${(e) => setR({ ...r, cc: e.target.value })} /><//>

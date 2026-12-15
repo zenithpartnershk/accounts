@@ -3,8 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyse } from '../js/core/posting.js';
 import { runRecurring, previewRecurring } from '../js/core/recurring.js';
-import { newCompany } from '../js/store/schema.js';
-import { DEFAULT_REMINDER_STEPS, cleanSteps, cleanChoice, reminderSchedule, dueReminders, nextReminder, reminderEmail, reminderNotes, stepLabel } from '../js/core/reminders.js';
+import { newCompany, migrate } from '../js/store/schema.js';
+import { invoiceEmail, emailTemplate, DEFAULT_EMAIL } from '../js/core/email.js';
+import { DEFAULT_REMINDER_STEPS, cleanSteps, cleanChoice, reminderSchedule, dueReminders, nextReminder, reminderEmail, reminderNotes, stepLabel, companySteps } from '../js/core/reminders.js';
 
 const acc = (c, code) => c.accounts.find((a) => a.code === code).id;
 function fixture() {
@@ -168,4 +169,45 @@ test('the invoice page can say what comes next', () => {
   assert.equal(nextReminder(c, d(), '2026-06-14'), null);
   pay(c, 'a', 10000);
   assert.equal(nextReminder(c, d(), '2026-05-01'), null);
+});
+
+test('first and last names: split from the old single box, used in greetings, with a safe fallback', () => {
+  const c = fixture();
+  c.contacts.push({ id: 'old', name: 'Gamma (retainer)', recipient: ' Mei  Ling Wong ', email: 'mei@gamma.test' }, { id: 'set', name: 'Delta', recipient: 'Jo Tan', firstName: 'Joanna', lastName: 'Tan' });
+  migrate(c);
+  const old = c.contacts.find((x) => x.id === 'old');
+  assert.deepEqual([old.firstName, old.lastName], ['Mei', 'Ling Wong']);
+  assert.equal(c.contacts.find((x) => x.id === 'set').firstName, 'Joanna', 'names already split are left alone');
+  assert.equal(c.contacts[0].firstName, 'Sam');
+  assert.equal(c.contacts[1].firstName, undefined);
+  c.invoices.push(invoice(c, { id: 'a', contactId: 'old' }), invoice(c, { id: 'b', contactId: 'other' }));
+  const docs = analyse(c).docs;
+  assert.match(invoiceEmail(c, docs.get('a')).text, /^Hi Mei,/);
+  assert.match(invoiceEmail(c, docs.get('b')).text, /^Hi Beta Ltd,/, 'no first name on file: the full name, never a blank');
+  assert.equal(reminderEmail(c, docs.get('a'), { subject: '[Last Name]', body: 'Dear [First Name] [Last Name] / [Contact]' }, '2026-06-07').text, 'Dear Mei Ling Wong /  Mei  Ling Wong ');
+  // Saved copies of the earlier default wording follow the new greeting; changed wording is left alone.
+  const was = DEFAULT_EMAIL.body.replace('[First Name]', '[Contact]');
+  c.settings.email = { subject: 'x', body: was };
+  assert.equal(emailTemplate(c).body, DEFAULT_EMAIL.body);
+  c.settings.email.body = was.replace('attached', 'below');
+  assert.match(emailTemplate(c).body, /^Hi \[First Name\],[\s\S]*attached/);
+  c.settings.email = { subject: 'x', body: was.replace('attached', 'below'), sendAs: 'body' };
+  assert.match(emailTemplate(c).body, /^Hi \[First Name\],[\s\S]*below/);
+  c.settings.email.body = 'Hi [Contact], mine';
+  assert.equal(emailTemplate(c).body, 'Hi [Contact], mine');
+  c.settings.reminders = { on: true, steps: DEFAULT_REMINDER_STEPS.map((s, i) => ({ ...s, body: i ? s.body.replace('[First Name]', '[Contact]') : 'Mine [Contact]' })) };
+  assert.equal(companySteps(c)[0].body, 'Mine [Contact]');
+  assert.equal(companySteps(c)[1].body, DEFAULT_REMINDER_STEPS[1].body);
+});
+
+test('wording typed in the preview is used for that one send only', () => {
+  const c = fixture();
+  c.invoices.push(invoice(c, { id: 'a' }));
+  const d = analyse(c).docs.get('a');
+  const step = DEFAULT_REMINDER_STEPS[2];
+  const mail = reminderEmail(c, d, step, '2026-06-07', { subject: 'Sam, a quick one', body: 'Hi Sam,\n\nAny news on [Number]?' });
+  assert.equal(mail.subject, 'Sam, a quick one');
+  assert.equal(mail.text, 'Hi Sam,\n\nAny news on A?');
+  assert.equal(mail.to, 'billing@acme.test');
+  assert.equal(reminderEmail(c, d, step, '2026-06-07').subject, 'Invoice A is 7 days overdue', 'the step itself is unchanged');
 });

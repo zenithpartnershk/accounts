@@ -19,8 +19,8 @@ export function Contacts() {
     const k = d.inv.contactId + d.inv.kind;
     owing.set(k, (owing.get(k) || 0) + (d.inv.credit ? -1 : 1) * (d.baseTotal - d.settlements.reduce((t, x) => t + x.base, 0)));
   }
-  const rows = s.company.contacts.filter((c) => `${c.name} ${c.company || ''} ${c.recipient || ''} ${c.email || ''}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => a.name.localeCompare(b.name));
-  return html`<${Page} title="Contacts" actions=${html`<button class="primary" onClick=${() => setEdit({ id: uid(), name: '', company: '', recipient: '', email: '', address: '', taxNumber: '' })}>New contact</button>`}>
+  const rows = s.company.contacts.filter((c) => `${c.name} ${c.company || ''} ${c.firstName || ''} ${c.lastName || ''} ${c.recipient || ''} ${c.email || ''}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => a.name.localeCompare(b.name));
+  return html`<${Page} title="Contacts" actions=${html`<button class="primary" onClick=${() => setEdit({ id: uid(), name: '', company: '', firstName: '', lastName: '', recipient: '', email: '', address: '', taxNumber: '' })}>New contact</button>`}>
     <div class="toolbar"><span /><input type="search" placeholder="Search" value=${q} onInput=${(e) => setQ(e.target.value)} /></div>
     ${rows.length ? html`<table class="grid click">
       <thead><tr><th>Name</th><th>Company</th><th>Recipient</th><th>Email</th><th class="num">They owe you (${base()})</th><th class="num">You owe them (${base()})</th></tr></thead>
@@ -29,7 +29,7 @@ export function Contacts() {
         <td class="num">${owing.get(c.id + 'bill') ? fmt(owing.get(c.id + 'bill'), base()) : ''}</td></tr>`)}</tbody>
     </table>` : html`<${Empty}>${s.company.contacts.length ? 'No contact matches that search.'
       : html`<p>No contacts yet. Customers and suppliers both live here. They are also added for you when a bill or a bank line names someone new.</p>
-        <button class="primary" onClick=${() => setEdit({ id: uid(), name: '', company: '', recipient: '', email: '', address: '', taxNumber: '' })}>New contact</button>`}<//>`}
+        <button class="primary" onClick=${() => setEdit({ id: uid(), name: '', company: '', firstName: '', lastName: '', recipient: '', email: '', address: '', taxNumber: '' })}>New contact</button>`}<//>`}
     ${edit && html`<${ContactModal} contact=${edit} onClose=${() => setEdit(null)} />`}
   <//>`;
 }
@@ -37,7 +37,7 @@ export function Contacts() {
 // Lets any contact pick box open this form: lib.js holds the hook, this component answers it.
 export function ContactFormHost() {
   const [job, setJob] = useState(null);
-  useEffect(() => { contactForm.open = (onSaved) => setJob({ onSaved, contact: { id: uid(), name: '', company: '', recipient: '', email: '', address: '', taxNumber: '' } }); }, []);
+  useEffect(() => { contactForm.open = (onSaved) => setJob({ onSaved, contact: { id: uid(), name: '', company: '', firstName: '', lastName: '', recipient: '', email: '', address: '', taxNumber: '' } }); }, []);
   if (!job) return null;
   return html`<${ContactModal} contact=${job.contact} onClose=${() => setJob(null)} onSaved=${job.onSaved} />`;
 }
@@ -53,7 +53,8 @@ function ContactModal({ contact, onClose, onSaved }) {
     if (!c.name.trim()) { const e = new Error('Name is missing.'); e.field = 'name'; throw e; }
     const cc = parseEmails(c.emailCc);
     if (cc.bad.length) { const e = new Error(`These Cc addresses do not look right: ${cc.bad.join(', ')}. Separate addresses with commas.`); e.field = 'emailCc'; throw e; }
-    const next = { ...c, name: c.name.trim(), emailCc: cc.list.join(', '), emailSubject: (c.emailSubject || '').trim(), emailBody: (c.emailBody || '').trim() };
+    const [firstName, lastName] = [(c.firstName || '').trim(), (c.lastName || '').trim()];
+    const next = { ...c, name: c.name.trim(), firstName, lastName, recipient: `${firstName} ${lastName}`.trim(), emailCc: cc.list.join(', '), emailSubject: (c.emailSubject || '').trim(), emailBody: (c.emailBody || '').trim() };
     for (const k of ['emailCc', 'emailSubject', 'emailBody']) if (!next[k]) delete next[k];
     next.reminders = cleanChoice(c.reminders, uid);
     if (!next.reminders) delete next.reminders;
@@ -73,7 +74,8 @@ function ContactModal({ contact, onClose, onSaved }) {
     <div class="form-grid two">
       <${Field} label="Name" class="wide" name="name" hint="How this contact appears in lists and pick boxes"><input data-autofocus value=${c.name} onInput=${set('name')} /><//>
       <${Field} label="Company name" hint="Printed on invoices. Left blank, the name above is used"><input value=${c.company || ''} onInput=${set('company')} /><//>
-      <${Field} label="Recipient name" hint="Printed as Attn: and used to greet them in emails"><input value=${c.recipient || ''} onInput=${set('recipient')} /><//>
+      <${Field} label="Recipient first name" hint="Greets them in emails: Hi [First Name]"><input value=${c.firstName || ''} autocomplete="off" onInput=${set('firstName')} /><//>
+      <${Field} label="Recipient last name" hint="First and last name print as Attn: on invoices"><input value=${c.lastName || ''} autocomplete="off" onInput=${set('lastName')} /><//>
       <${Field} label="Email" hint="Used when emailing invoices"><input type="email" value=${c.email || ''} onInput=${set('email')} /><//>
       <${Field} label="Tax number"><input value=${c.taxNumber || ''} onInput=${set('taxNumber')} /><//>
       <${Field} label="Address" class="wide"><textarea rows="3" value=${c.address || ''} onInput=${set('address')} /><//>

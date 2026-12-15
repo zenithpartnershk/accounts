@@ -59,6 +59,13 @@ export function migrate(doc) {
   // v2: logo and payment detail sets
   doc.settings.paymentProfiles ||= [];
   doc.settings.logo ??= null;
+  // Recipient names saved as one box are split into first and last name.
+  for (const c of doc.contacts) {
+    if (c.recipient && c.firstName === undefined && c.lastName === undefined) {
+      const [first, ...rest] = c.recipient.trim().split(/\s+/);
+      c.firstName = first; c.lastName = rest.join(' ');
+    }
+  }
   doc.schemaVersion = SCHEMA_VERSION;
   return doc;
 }

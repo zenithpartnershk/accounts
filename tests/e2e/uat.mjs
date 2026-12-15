@@ -361,7 +361,8 @@ try {
     await go('contacts');
     await page.locator('tr', { hasText: 'Client Two' }).click();
     await field('Company name', dialog()).fill('Client Two Holdings Ltd');
-    await field('Recipient name', dialog()).fill('Mei Wong');
+    await field('Recipient first name', dialog()).fill('Mei');
+    await field('Recipient last name', dialog()).fill('Wong');
     await dialog().getByRole('button', { name: 'Save' }).click();
     await page.locator('tr', { hasText: 'Client Two Holdings Ltd' }).getByText('Mei Wong').waitFor();
     await newDoc('sales/new', { contact: 'Client Two', date: TODAY, lines: [{ desc: 'Advice', price: '50', account: '4000 Sales' }], taxMode: 'none' });
@@ -967,7 +968,7 @@ TRANSFER-80,${dmy(3)},"${dmy(3)} 09:00:00.000",20.00,EUR,"Received money from Eu
     assert.match(await page.locator('.mail-head').innerText(), /Invoice .* from UAT Co/);
     await field('Cc').fill('boss@one.test, finance@one.test');          // Cc and wording are there without turning auto email on
     await page.locator('.mail-head', { hasText: 'boss@one.test, finance@one.test' }).waitFor();
-    assert.match(await field('Message').inputValue(), /^Hi \[Contact\],/);   // starts from the company wording
+    assert.match(await field('Message').inputValue(), /^Hi \[First Name\],/);   // starts from the company wording
     await field('Subject').fill('Your [Type] [Number], with thanks');
     await field('Message').fill('Dear [Contact],\n\nThis month: [Total]. Kind regards.');
     await page.locator('.mail-head', { hasText: /Your invoice UAT-\d+, with thanks/ }).waitFor();
@@ -1030,15 +1031,18 @@ TRANSFER-80,${dmy(3)},"${dmy(3)} 09:00:00.000",20.00,EUR,"Received money from Eu
     await row.getByRole('button', { name: 'Preview' }).click();
     const text = await dialog().innerText();
     assert.match(text, /one@example\.com/);
-    assert.match(text, new RegExp(`Invoice ${num} is 10 days overdue`));
-    assert.match(text, /300\.00 is still unpaid/);
     assert.match(text, /never emailed from the app/);
+    // The subject and message can be changed for this one email.
+    assert.equal(await field('Subject', dialog()).inputValue(), `Invoice ${num} is 10 days overdue`);
+    assert.match(await field('Message', dialog()).inputValue(), /300\.00 is still unpaid/);
+    await field('Message', dialog()).fill((await field('Message', dialog()).inputValue()) + '\n\nP.S. typed just for this one.');
     await dialog().getByRole('button', { name: 'Send' }).click();
     await toast('Reminder sent');
     await expectMail(sent + 1);
     const m = decodeMail(drive.mail.at(-1));
     assert.match(m.head, new RegExp(`^To: one@example\\.com\\r\\nSubject: Invoice ${num} is 10 days overdue\\r\\n`));
     assert.match(m.message, /was due on .* and HKD 300\.00 is still unpaid/);
+    assert.match(m.message, /P\.S\. typed just for this one\./);
     assert.equal(m.pdf.subarray(0, 5).toString(), '%PDF-');
     assert.match(m.pdfHead, new RegExp(`filename="Invoice ${num}\\.pdf"`));
     // Sent once: the row is gone and stays gone after a reload.
@@ -1139,7 +1143,8 @@ TRANSFER-80,${dmy(3)},"${dmy(3)} 09:00:00.000",20.00,EUR,"Received money from Eu
     await page.setViewportSize({ width: 1280, height: 900 });
     if (shots) await page.locator('#reminders-due').screenshot({ path: `${shots}/reminders-due.png` });
     await own.first().getByRole('button', { name: 'Preview' }).click();
-    assert.match(await dialog().innerText(), /Retainer UAT-\d+ unpaid after 12 days[\s\S]*Wording from its repeating invoice|Wording from its repeating invoice[\s\S]*Retainer UAT-\d+ unpaid after 12 days/);
+    assert.match(await dialog().innerText(), /Wording from its repeating invoice/);
+    assert.match(await field('Subject', dialog()).inputValue(), /^Retainer UAT-\d+ unpaid after 12 days$/);
     await dialog().getByRole('button', { name: 'Close' }).click();
     // Send all asks first, then sends every row that has an address.
     const ready = await page.locator('#reminders-due tbody tr').count();

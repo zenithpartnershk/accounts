@@ -4,7 +4,7 @@ import { html, useState, useStore, go, fmt, fmtDate, contactName, act, ask, toas
 import { uid, today, sendReminder, skipReminder, canSendMail } from '../store/store.js';
 import { MAX_REMINDER_STEPS, stepLabel, reminderEmail, reminderNotes } from '../core/reminders.js';
 
-const TAGS = 'Words in [brackets] are filled in: the same ones as invoice emails, plus [Days Overdue]. [Amount Due] is what is still unpaid.';
+const TAGS = 'Words in [brackets] are filled in: the same ones as invoice emails, such as [First Name], plus [Days Overdue]. [Amount Due] is what is still unpaid.';
 
 const whenOf = (s) => s.when ?? (s.offset < 0 ? 'before' : s.offset > 0 ? 'after' : 'on');
 const daysOf = (s) => s.days ?? String(Math.abs(s.offset || 0));
@@ -20,7 +20,7 @@ export function StepsEditor({ steps, onChange }) {
   }));
   const add = () => {
     const last = Math.max(0, ...steps.map((s) => +s.offset || 0));
-    onChange([...steps, { id: uid(), offset: last + 7, subject: 'Invoice [Number] is [Days Overdue] days overdue', body: 'Hi [Contact],\n\nInvoice [Number] was due on [Due Date] and [Currency] [Amount Due] is still unpaid. A copy is with this email.\n\nThanks,\n[Company]' }]);
+    onChange([...steps, { id: uid(), offset: last + 7, subject: 'Invoice [Number] is [Days Overdue] days overdue', body: 'Hi [First Name],\n\nInvoice [Number] was due on [Due Date] and [Currency] [Amount Due] is still unpaid. A copy is with this email.\n\nThanks,\n[Company]' }]);
   };
   return html`<div class="rem-steps">
     ${steps.map((s, i) => html`<fieldset class="rem-step" key=${s.id}>
@@ -74,6 +74,34 @@ export function ReminderMail({ company, d, step, on, sample }) {
   </div>`;
 }
 
+// One due reminder, opened from the list: the email as it will go, with the subject and message open to change for this one send.
+function ReminderSend({ x, canSend, onClose }) {
+  const s = useStore();
+  const first = reminderEmail(s.company, x.d, x.step, today());
+  const [draft, setDraft] = useState({ subject: first.subject, body: first.text });
+  const changed = draft.subject !== first.subject || draft.body !== first.text;
+  const mail = reminderEmail(s.company, x.d, x.step, today(), draft);
+  const notes = reminderNotes(s.company, x.d, mail);
+  const send = async () => { if ((await act(() => sendReminder(x.d.inv.id, x.step.id, changed ? draft : undefined).then(() => true), 'Reminder sent'))) onClose(); };
+  return html`<${Modal} title=${`Reminder for ${x.d.inv.number || contactName(x.d.inv.contactId)}`} wide onClose=${onClose} dirty=${changed}>
+    <p class="muted">${stepLabel(x.step.offset)}. ${lateText(x.late)}. Wording from ${x.from === 'repeating' ? 'its repeating invoice' : x.from === 'contact' ? 'the contact' : 'Settings'}.</p>
+    ${notes.length > 0 && html`<ul class="mail-notes" aria-label="Things to check">${notes.map((n) => html`<li key=${n}><strong>Check:</strong> ${n}</li>`)}</ul>`}
+    <dl class="rem-head">
+      <dt>To</dt><dd>${mail.to || html`<em>(no address)</em>`}</dd>
+      ${mail.cc && html`<dt>Cc</dt><dd>${mail.cc}</dd>`}
+      ${mail.bcc && html`<dt>Bcc</dt><dd>${mail.bcc}</dd>`}
+      ${mail.sendAs === 'pdf' && html`<dt>Attached</dt><dd>${mail.attachName}</dd>`}
+    </dl>
+    <div class="form-grid">
+      <${Field} label="Subject" class="wide" name="reminderSubject"><input value=${draft.subject} onInput=${(e) => setDraft({ ...draft, subject: e.target.value })} /><//>
+      <${Field} label="Message" class="wide" name="reminderBody" hint="Changes here are for this one email. To change every reminder to this client, open them in Contacts and choose Own reminders."><textarea rows="9" value=${draft.body} onInput=${(e) => setDraft({ ...draft, body: e.target.value })} /><//>
+    </div>
+    ${mail.sendAs !== 'pdf' && html`<p class="muted">The invoice itself follows the message, inside the email.</p>`}
+    <div class="modal-foot">${changed && html`<button onClick=${() => setDraft({ subject: first.subject, body: first.text })}>Put the wording back</button>`}<span class="grow" />
+      <button class="primary" disabled=${!canSend || !x.to} onClick=${send}>Send</button></div>
+  <//>`;
+}
+
 // Dashboard: every reminder due today. Nothing goes to a client without a press here.
 export function RemindersDue() {
   const s = useStore();
@@ -109,11 +137,6 @@ export function RemindersDue() {
           <button class="primary" disabled=${!canSend || !x.to} onClick=${() => send(x)}>Send</button>
           <button onClick=${() => act(() => skipReminder(x.d.inv.id, x.step.id))}>Skip</button></td></tr>`)}</tbody>
     </table></div>
-    ${open && html`<${Modal} title=${`Reminder for ${open.d.inv.number || contactName(open.d.inv.contactId)}`} wide onClose=${() => setShow(null)}>
-      <p class="muted">${stepLabel(open.step.offset)}. ${lateText(open.late)}. Wording from ${open.from === 'repeating' ? 'its repeating invoice' : open.from === 'contact' ? 'the contact' : 'Settings'}.</p>
-      <${ReminderMail} company=${s.company} d=${open.d} step=${open.step} on=${today()} />
-      <div class="modal-foot">
-        <button class="primary" disabled=${!canSend || !open.to} onClick=${async () => { const x = open; setShow(null); await send(x); }}>Send</button></div>
-    <//>`}
+    ${open && html`<${ReminderSend} x=${open} canSend=${canSend} onClose=${() => setShow(null)} />`}
   </div>`;
 }

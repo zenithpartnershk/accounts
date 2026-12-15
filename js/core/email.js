@@ -66,15 +66,18 @@ ${s.invoiceNotes && inv.kind === 'sale' ? `<div style="margin-top:26px;padding-t
 // sendAs: 'pdf' attaches the invoice as a PDF; 'body' puts the invoice under the message.
 export const DEFAULT_EMAIL = {
   subject: '[Type] [Number] from [Company]',
-  body: 'Hi [Contact],\n\nPlease find [Type] [Number] for [Currency] [Total] attached. It is due on [Due Date].\n\nThanks,\n[Company]',
+  body: 'Hi [First Name],\n\nPlease find [Type] [Number] for [Currency] [Total] attached. It is due on [Due Date].\n\nThanks,\n[Company]',
   sendAs: 'pdf',
 };
-// Before the PDF option, the default wording said "below". Saved copies of that wording follow the new default.
-const OLD_DEFAULT_BODY = 'Hi [Contact],\n\nPlease find [Type] [Number] for [Currency] [Total] below. It is due on [Due Date].\n\nThanks,\n[Company]';
+// Earlier defaults: before the PDF option the wording said "below", and before first names it greeted with [Contact].
+// Saved copies of any earlier default follow the current one.
+const BELOW_BODY = 'Hi [First Name],\n\nPlease find [Type] [Number] for [Currency] [Total] below. It is due on [Due Date].\n\nThanks,\n[Company]';
+const byContact = (t) => t.replace('Hi [First Name],', 'Hi [Contact],');
 // The wording for a company, or for one of its contacts: a contact's own subject or message, where set, wins over Settings.
 export function emailTemplate(company, contact) {
   const tpl = { ...DEFAULT_EMAIL, ...(company.settings.email || {}) };
-  if (tpl.body === OLD_DEFAULT_BODY) tpl.body = tpl.sendAs === 'body' ? OLD_DEFAULT_BODY : DEFAULT_EMAIL.body;
+  if ([BELOW_BODY, byContact(BELOW_BODY)].includes(tpl.body)) tpl.body = tpl.sendAs === 'body' ? BELOW_BODY : DEFAULT_EMAIL.body;
+  if (tpl.body === byContact(DEFAULT_EMAIL.body)) tpl.body = DEFAULT_EMAIL.body;
   if (tpl.sendAs !== 'body') tpl.sendAs = 'pdf';
   if (contact?.emailSubject?.trim()) tpl.subject = contact.emailSubject.trim();
   if (contact?.emailBody?.trim()) tpl.body = contact.emailBody.trim();
@@ -96,7 +99,9 @@ export function fillEmail(text, company, d, extra = {}) {
   const inv = d.inv;
   const contact = company.contacts.find((c) => c.id === inv.contactId) || {};
   const v = {
-    type: docTitle(inv).toLowerCase(), number: inv.number || '', company: company.name, contact: contact.recipient || contact.name || '', recipient: contact.recipient || '', 'contact company': contact.company || contact.name || '',
+    type: docTitle(inv).toLowerCase(), number: inv.number || '', company: company.name, contact: contact.recipient || contact.name || '', recipient: contact.recipient || '',
+    // With no first name on file the greeting falls back to the full name, never to a blank.
+    'first name': contact.firstName || contact.recipient || contact.name || '', 'last name': contact.lastName || '', 'contact company': contact.company || contact.name || '',
     currency: inv.currency, total: formatAmount(d.totals.total, inv.currency), 'due date': longDate(inv.dueDate), date: longDate(inv.date), reference: inv.reference || '',
     'amount due': formatAmount(d.outstanding, inv.currency),
     ...extra,

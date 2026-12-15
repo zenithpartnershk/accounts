@@ -8,13 +8,13 @@ export const MAX_REMINDER_STEPS = 6;
 // offset: days from the due date. Negative is before it, 0 is the day itself.
 export const DEFAULT_REMINDER_STEPS = [
   { id: 'before3', offset: -3, subject: 'Invoice [Number] is due on [Due Date]',
-    body: 'Hi [Contact],\n\nA quick note that invoice [Number] for [Currency] [Amount Due] is due on [Due Date]. A copy is with this email.\n\nThanks,\n[Company]' },
+    body: 'Hi [First Name],\n\nA quick note that invoice [Number] for [Currency] [Amount Due] is due on [Due Date]. A copy is with this email.\n\nThanks,\n[Company]' },
   { id: 'due', offset: 0, subject: 'Invoice [Number] is due today',
-    body: 'Hi [Contact],\n\nInvoice [Number] for [Currency] [Amount Due] is due today. A copy is with this email. If you have already paid, please ignore this.\n\nThanks,\n[Company]' },
+    body: 'Hi [First Name],\n\nInvoice [Number] for [Currency] [Amount Due] is due today. A copy is with this email. If you have already paid, please ignore this.\n\nThanks,\n[Company]' },
   { id: 'after7', offset: 7, subject: 'Invoice [Number] is [Days Overdue] days overdue',
-    body: 'Hi [Contact],\n\nInvoice [Number] was due on [Due Date] and [Currency] [Amount Due] is still unpaid. A copy is with this email. If you have already paid, please ignore this.\n\nThanks,\n[Company]' },
+    body: 'Hi [First Name],\n\nInvoice [Number] was due on [Due Date] and [Currency] [Amount Due] is still unpaid. A copy is with this email. If you have already paid, please ignore this.\n\nThanks,\n[Company]' },
   { id: 'after14', offset: 14, subject: 'Second notice: invoice [Number] is overdue',
-    body: 'Hi [Contact],\n\nInvoice [Number] is now [Days Overdue] days overdue and [Currency] [Amount Due] is still unpaid. Please pay it, or tell me when to expect payment. A copy is with this email.\n\nThanks,\n[Company]' },
+    body: 'Hi [First Name],\n\nInvoice [Number] is now [Days Overdue] days overdue and [Currency] [Amount Due] is still unpaid. Please pay it, or tell me when to expect payment. A copy is with this email.\n\nThanks,\n[Company]' },
 ];
 
 export const stepLabel = (offset) => (offset === 0 ? 'On the due date' : `${Math.abs(offset)} day${Math.abs(offset) === 1 ? '' : 's'} ${offset < 0 ? 'before' : 'after'} the due date`);
@@ -22,7 +22,11 @@ export const stepLabel = (offset) => (offset === 0 ? 'On the due date' : `${Math
 const sorted = (steps) => [...steps].sort((a, b) => a.offset - b.offset);
 
 // The company's own steps: the saved list, or the starting set until one is saved.
-export const companySteps = (company) => sorted(company.settings.reminders?.steps || DEFAULT_REMINDER_STEPS);
+// A saved step still holding an earlier starting wording (greeting by [Contact]) follows the current one.
+export const companySteps = (company) => sorted((company.settings.reminders?.steps || DEFAULT_REMINDER_STEPS).map((s) => {
+  const now = DEFAULT_REMINDER_STEPS.find((x) => x.id === s.id);
+  return now && s.body === now.body.replace('Hi [First Name],', 'Hi [Contact],') ? { ...s, body: now.body } : s;
+}));
 
 // Check a list of steps before saving. Returns a tidy, sorted copy; throws with a plain reason.
 export function cleanSteps(steps, uid) {
@@ -93,8 +97,9 @@ export function nextReminder(company, d, todayStr) {
 }
 
 // The email for one step. Same recipient, Cc, Bcc and attachment as the invoice email; only the wording differs.
-export function reminderEmail(company, d, step, todayStr) {
-  return invoiceEmail(company, d, { subject: step.subject, body: step.body, vars: { 'days overdue': String(Math.max(0, daysBetween(d.inv.dueDate, todayStr))) } });
+// wording: { subject, body } typed for this one send, in place of the step's own.
+export function reminderEmail(company, d, step, todayStr, wording) {
+  return invoiceEmail(company, d, { subject: wording?.subject ?? step.subject, body: wording?.body ?? step.body, vars: { 'days overdue': String(Math.max(0, daysBetween(d.inv.dueDate, todayStr))) } });
 }
 
 // Things to look at before a reminder goes. Empty when all is well.

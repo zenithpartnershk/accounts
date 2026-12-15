@@ -9,7 +9,7 @@ A small accounting app that runs in the browser. No server, no build step. Your 
 - Repeating invoices for retainers, with optional email through your Gmail: the invoice goes as a PDF attachment, others can be copied on by Cc, and each repeating invoice shows a sample of the email before anything is sent
 - Payment reminders for unpaid invoices: steps you set (days before or after the due date, each with its own wording), at company, contact or repeating-invoice level. Due reminders are listed on the dashboard and wait for you to press Send; they stop when the invoice is paid
 - Company logo and a payment details box on invoices, with saved payment details per currency; tick several bank accounts on one invoice to give the client a choice
-- Contacts carry a company name and a recipient name, printed on invoices and used in email greetings
+- Contacts carry a company name and the recipient's first and last name: both print on invoices, and emails can greet by first name
 - Upload a bill (PDF or photo) and have it read into a draft bill, by Claude or on the device
 - A help panel that answers questions about using the app and, if you allow it, reads your books to point out likely mistakes
 - Suggested contact and account when reconciling; contacts created from bills and bank lines when the name is clear, flagged when not

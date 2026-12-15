@@ -304,14 +304,16 @@ const dueItem = (id, stepId) => {
 
 // Send one reminder from the due list and note it on the invoice. A second press while the first is on its way does nothing.
 const inFlight = new Set();
-export async function sendReminder(id, stepId) {
+// wording: { subject, body } when the text was changed in the preview, for this one email only.
+export async function sendReminder(id, stepId, wording) {
   if (inFlight.has(id)) return;
   const item = dueItem(id, stepId);
   inFlight.add(id);
   try {
-    const mail = reminderEmail(state.company, item.d, item.step, today());
+    if (wording && (!wording.subject.trim() || !wording.body.trim())) throw new Error('The reminder needs a subject and a message.');
+    const mail = reminderEmail(state.company, item.d, item.step, today(), wording);
     await deliver(mail);
-    await logReminder(id, { stepId, offset: item.step.offset, on: today(), to: mail.to, subject: mail.subject });
+    await logReminder(id, { stepId, offset: item.step.offset, on: today(), to: mail.to, subject: mail.subject, ...(wording ? { edited: true } : {}) });
   } finally { inFlight.delete(id); }
 }
 
