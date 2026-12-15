@@ -11,6 +11,8 @@ import { validateInvoice, validatePayment, checkLock } from '../core/validate.js
 import { takeNumber, stepDate, pickPaymentProfiles, profileIds, paymentText, previewRecurring } from '../core/recurring.js';
 import { invoiceHtml, docTitle, parseEmails, emailTemplate, invoiceEmail } from '../core/email.js';
 import { invoicePdf } from '../store/pdf.js';
+import { companySteps, cleanChoice, reminderSchedule, nextReminder, stepLabel } from '../core/reminders.js';
+import { ReminderChoice, ReminderMail } from './reminders.js';
 
 const WORDS = { sale: { one: 'Invoice', many: 'Invoices', path: 'sales', credit: 'Credit note' }, bill: { one: 'Bill', many: 'Bills', path: 'bills', credit: 'Supplier credit' } };
 const blankLine = () => ({ description: '', qty: '1', unitPrice: 0, accountId: null, taxRateId: null });
@@ -193,7 +195,9 @@ export function InvoiceEditor({ kind, id }) {
       if (d && d.paid > docTotals(next, co.settings.taxRates).total) throw new Error('Total is less than what has already been paid.');
       if (status === 'approved' && !next.number && kind === 'sale') next.number = takeNumber(co, next.credit);
       // Email status is kept from the saved copy, never from a form that may be older.
-      if (i >= 0) { delete next.sentAt; delete next.emailPending; const was = co.invoices[i]; if (was.sentAt) next.sentAt = was.sentAt; if (was.emailPending) next.emailPending = true; }
+      if (i >= 0) { delete next.sentAt; delete next.emailPending; const was = co.invoices[i]; if (was.sentAt) next.sentAt = was.sentAt; if (was.emailPending) next.emailPending = true;
+        // The same goes for reminders: what was sent, and whether they are stopped.
+        delete next.reminderLog; delete next.remindersOff; if (was.reminderLog) next.reminderLog = was.reminderLog; if (was.remindersOff) next.remindersOff = true; }
       if (i >= 0) co.invoices[i] = next; else co.invoices.push(next);
     });
     kept.current = JSON.stringify(next);
@@ -229,7 +233,7 @@ export function InvoiceEditor({ kind, id }) {
 
   const copy = () => {
     const n = { ...structuredClone(doc), id: uid(), number: '', status: 'draft', date: today(), dueDate: addDays(today(), c.settings.paymentTermsDays || 0) };
-    delete n.sentAt; delete n.emailPending; delete n.recurringId; delete n.readInfo; delete n.attachments;
+    delete n.sentAt; delete n.emailPending; delete n.recurringId; delete n.readInfo; delete n.attachments; delete n.reminders; delete n.reminderLog; delete n.remindersOff;
     act(async () => {
       // A copy is dated today, so it takes today's rate, not the old document's. No rate found: left blank to be typed in.
       if (n.currency !== c.settings.baseCurrency) n.rate = (await getRate(n.currency, c.settings.baseCurrency, n.date).catch(() => null))?.rate || '';
@@ -258,6 +262,18 @@ export function InvoiceEditor({ kind, id }) {
       setDoc(mark);
     }, 'Email sent');
   };
+
+  // Stop or restart reminders for this invoice. Saved at once, and taken into the form so a later Save keeps it.
+  const setRemind = (on) => act(async () => {
+    await update((co) => { const x = co.invoices.find((y) => y.id === doc.id); if (on) delete x.remindersOff; else x.remindersOff = true; });
+    const mark = (dd) => { const { remindersOff, ...rest } = dd; return on ? rest : { ...rest, remindersOff: true }; };
+    kept.current = JSON.stringify(mark(JSON.parse(kept.current)));
+    setDoc(mark);
+  }, on ? 'Reminders on for this invoice' : 'Reminders stopped for this invoice');
+  const saved0 = d?.inv; // the saved copy: reminder history lives there, not in the form
+  const sched = saved0 && kind === 'sale' && !doc.credit ? reminderSchedule(c, saved0) : null;
+  const upNext = sched && !sched.off ? nextReminder(c, d, today()) : null;
+  const dueNow = s.reminders.find((x) => x.d.inv.id === doc.id);
 
   const openCredits = d && !doc.credit ? [...s.analysis.docs.values()].filter((x) => x.inv.credit && x.inv.kind === kind
     && x.inv.contactId === doc.contactId && x.inv.currency === doc.currency && x.inv.status === 'approved' && x.outstanding > 0) : [];
@@ -329,6 +345,18 @@ export function InvoiceEditor({ kind, id }) {
       <p class="owing">${doc.credit ? 'Credit left' : 'Amount owing'}: <strong>${fmt(d.outstanding, doc.currency)} ${doc.currency}</strong></p>
       ${doc.sentAt && html`<p class="muted">Emailed ${fmtDate(doc.sentAt.slice(0, 10))}</p>`}
       ${doc.emailPending && !doc.sentAt && html`<p class="muted">Waiting to be emailed.</p>`}
+      ${sched && c.settings.reminders?.on && html`<div class="rem-invoice">
+        <label class="check"><input type="checkbox" checked=${!saved0.remindersOff} disabled=${sched.off && !saved0.remindersOff} onChange=${(e) => setRemind(e.target.checked)} />
+          <span>Send payment reminders for this invoice
+            <span class="hint">${sched.off && !saved0.remindersOff ? sched.off
+              : saved0.remindersOff ? 'Stopped. No reminder will be offered for this invoice.'
+              : d.outstanding <= 0 ? 'Paid in full, so no more reminders.'
+              : dueNow ? html`A reminder is due now (${stepLabel(dueNow.step.offset).toLowerCase()}). <a href="#/dashboard">Send it from the dashboard</a>.`
+              : upNext ? `Next: ${stepLabel(upNext.step.offset).toLowerCase()}, ${fmtDate(upNext.date)}. Wording from ${sched.from === 'repeating' ? 'its repeating invoice' : sched.from === 'contact' ? 'the contact' : 'Settings'}.`
+              : 'No more reminders are scheduled.'}</span></span></label>
+        ${saved0.reminderLog?.length > 0 && html`<ul class="rem-log" aria-label="Reminder history">${saved0.reminderLog.map((l, i) => html`<li key=${i}>
+          ${fmtDate(l.on)}: ${l.skipped ? 'skipped' : 'reminder sent'} (${stepLabel(l.offset).toLowerCase()})${l.to ? ` to ${l.to}` : ''}</li>`)}</ul>`}
+      </div>`}
     </div>`}
     ${modal === 'pay' && html`<${PaymentModal} d=${d} onClose=${() => setModal(null)} />`}
     ${modal === 'credit' && html`<${CreditModal} d=${d} credits=${openCredits} onClose=${() => setModal(null)} />`}
@@ -462,6 +490,22 @@ function EmailSample({ r }) {
   </div>`;
 }
 
+// Each reminder a repeating invoice's next invoice would get, filled in as it would be sent on its day.
+function ReminderSamples({ r }) {
+  const s = useStore();
+  let sample = null;
+  try { sample = previewRecurring(s.company, r); } catch { /* the form is not complete yet */ }
+  if (!sample) return null;
+  let steps = [];
+  try { steps = reminderSchedule({ ...sample.company, settings: { ...sample.company.settings, reminders: { ...sample.company.settings.reminders, on: true } } }, sample.inv).steps; } catch { /* half-typed steps */ }
+  steps = steps.filter((st) => Number.isFinite(st.offset) && st.offset !== '');
+  if (!steps.length) return null;
+  return html`<h4>Samples</h4>
+    ${steps.map((st) => html`<details class="rem-sample" key=${st.id}><summary><strong>${stepLabel(st.offset)}</strong> (${fmtDate(addDays(sample.inv.dueDate, st.offset))} for the next invoice)</summary>
+      <${ReminderMail} company=${sample.company} d=${sample.d} step=${st} on=${addDays(sample.inv.dueDate, st.offset)} sample />
+    </details>`)}`;
+}
+
 export function RepeatingList() {
   const s = useStore();
   const [sampleFor, setSampleFor] = useState(null);
@@ -528,6 +572,8 @@ export function RepeatingEditor({ id }) {
     if (!own.body) { const e = new Error('The email needs a message.'); e.field = 'emailBody'; throw e; }
     if (own.subject === tplMail.subject && own.body === tplMail.body) delete next.email;
     else next.email = { subject: own.subject === tplMail.subject ? '' : own.subject, body: own.body === tplMail.body ? '' : own.body };
+    next.reminders = t.kind === 'sale' ? cleanChoice(r.reminders, uid) : undefined;
+    if (!next.reminders) delete next.reminders;
     if (next.active && next.nextDate <= today() && !(await ask({ title: 'Create invoices now?', yes: 'Create them',
       body: `The next date is today or earlier, so invoices up to today will be created now${next.autoEmail ? (canSendMail() ? ' and emailed' : '. They will be emailed once Google is connected with email on') : ''}.` }))) return;
     await update((co) => {
@@ -600,6 +646,15 @@ export function RepeatingEditor({ id }) {
       </div>
       <p class="muted">The Cc list and this wording are used when the invoice is emailed automatically, and also when you press Email on an invoice this made.</p>
     </div>
-    <div class="card"><h3>Sample email</h3><${EmailSample} r=${r} /></div>`}
+    <div class="card"><h3>Sample email</h3><${EmailSample} r=${r} /></div>
+    <div class="card" id="repeat-reminders"><h3>Reminders for this repeating invoice</h3>
+      <p class="muted">${c.settings.reminders?.on ? 'For each invoice this creates, until it is paid. Reminders that come due are listed on the dashboard and wait for you to press Send.' : 'Reminders are switched off in Settings, so nothing is offered until you switch them on there. You can still set them up here.'}
+        ${' '}Changes here apply to invoices created from now on.</p>
+      <${ReminderChoice} value=${r.reminders} onChange=${(v) => { const { reminders, ...rest } = r; setR(v ? { ...rest, reminders: v } : rest); }}
+        inherit=${contact?.reminders?.mode === 'never' ? { label: "Use this contact's setting (never remind)", steps: [] }
+          : contact?.reminders?.mode === 'own' ? { label: "Use this contact's reminders", steps: contact.reminders.steps }
+          : { label: 'Use the company reminders', steps: companySteps(c) }} />
+      <${ReminderSamples} r=${r} />
+    </div>`}
   <//>`;
 }

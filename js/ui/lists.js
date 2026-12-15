@@ -1,6 +1,8 @@
 import { html, useState, useEffect, useRef, useStore, go, fmt, fmtDate, base, act, Money, Field, Modal, Empty, Page, AccountSelect, CurrencySelect, RowOpen, useDirty, saved, contactForm } from './lib.js';
 import { update, uid, today } from '../store/store.js';
 import { emailTemplate, parseEmails } from '../core/email.js';
+import { companySteps, cleanChoice } from '../core/reminders.js';
+import { ReminderChoice } from './reminders.js';
 import { TYPES } from '../core/accounts.js';
 import { balances } from '../core/reports.js';
 import { validateJournal, checkLock } from '../core/validate.js';
@@ -53,6 +55,8 @@ function ContactModal({ contact, onClose, onSaved }) {
     if (cc.bad.length) { const e = new Error(`These Cc addresses do not look right: ${cc.bad.join(', ')}. Separate addresses with commas.`); e.field = 'emailCc'; throw e; }
     const next = { ...c, name: c.name.trim(), emailCc: cc.list.join(', '), emailSubject: (c.emailSubject || '').trim(), emailBody: (c.emailBody || '').trim() };
     for (const k of ['emailCc', 'emailSubject', 'emailBody']) if (!next[k]) delete next[k];
+    next.reminders = cleanChoice(c.reminders, uid);
+    if (!next.reminders) delete next.reminders;
     await update((co) => { const i = co.contacts.findIndex((x) => x.id === next.id); if (i >= 0) co.contacts[i] = next; else co.contacts.push(next); });
     onClose();
     onSaved?.(next.id);
@@ -82,6 +86,10 @@ function ContactModal({ contact, onClose, onSaved }) {
       <${Field} label="Message (optional)" class="wide"><textarea rows="6" value=${c.emailBody || ''} placeholder=${company.body} onInput=${set('emailBody')} /><//>
     </div>
     ${(c.emailSubject || c.emailBody) && html`<p class="actions left"><button onClick=${() => setC({ ...c, emailSubject: '', emailBody: '' })}>Use the company wording</button></p>`}
+    <h3>Payment reminders to this contact</h3>
+    <p class="muted">${s.company.settings.reminders?.on ? 'For unpaid invoices to this contact. A repeating invoice with its own reminders uses those instead.' : 'Reminders are switched off in Settings, so nothing is sent until you switch them on there.'}</p>
+    <${ReminderChoice} value=${c.reminders} onChange=${(v) => { const { reminders, ...rest } = c; setC(v ? { ...rest, reminders: v } : rest); }}
+      inherit=${{ label: 'Use the company reminders', steps: companySteps(s.company) }} />
     <div class="modal-foot">${exists && html`<button class="danger" onClick=${remove}>Delete</button>`}<span class="grow" />
       <button onClick=${onClose}>Cancel</button><button class="primary" onClick=${save}>Save</button></div>
   <//>`;

@@ -7,6 +7,7 @@ A small accounting app that runs in the browser. No server, no build step. Your 
 - Many companies, each with its own home currency, financial year and tax rates
 - Invoices, bills and credit notes, with part payments and print-to-PDF
 - Repeating invoices for retainers, with optional email through your Gmail: the invoice goes as a PDF attachment, others can be copied on by Cc, and each repeating invoice shows a sample of the email before anything is sent
+- Payment reminders for unpaid invoices: steps you set (days before or after the due date, each with its own wording), at company, contact or repeating-invoice level. Due reminders are listed on the dashboard and wait for you to press Send; they stop when the invoice is paid
 - Company logo and a payment details box on invoices, with saved payment details per currency; tick several bank accounts on one invoice to give the client a choice
 - Contacts carry a company name and a recipient name, printed on invoices and used in email greetings
 - Upload a bill (PDF or photo) and have it read into a draft bill, by Claude or on the device
@@ -45,7 +46,7 @@ node tests/e2e/smoke.mjs
 node tests/e2e/uat.mjs
 ```
 
-The first runs the accounting, sync, email, bill-reading and helper logic in Node, including one regression test per bug found so far. The second drives one long everyday flow in a headless browser. The third is the acceptance run: 61 named steps across every feature area, with stand-ins for Google Drive, Gmail and the rate service, reporting each step as PASS or FAIL. Both browser runs need Playwright.
+The first runs the accounting, sync, email, bill-reading and helper logic in Node, including one regression test per bug found so far. The second drives one long everyday flow in a headless browser. The third is the acceptance run: 62 named steps across every feature area, with stand-ins for Google Drive, Gmail and the rate service, reporting each step as PASS or FAIL. Both browser runs need Playwright.
 
 ## Things to know
 

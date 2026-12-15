@@ -7,6 +7,7 @@ import { Contacts, Accounts, Journals, JournalEditor, ContactFormHost } from './
 import { ReportIndex, Report } from './reports.js';
 import { Companies, Settings } from './companies.js';
 import { HelpPanel } from './assistant.js';
+import { RemindersDue } from './reminders.js';
 import { ChartFrame, Columns, Line, Bars, INK } from './charts.js';
 import { periodFor, cashByMonth, profitByMonth, bankTrend, cashExpected, agedReceivables, topCosts, topCustomers, incomeByAccount } from '../core/charts.js';
 
@@ -84,6 +85,7 @@ function Dashboard() {
       <span>${s.mailHeld.length} invoice${s.mailHeld.length === 1 ? ' is' : 's are'} waiting to be emailed
         (${s.mailHeld.slice(0, 4).map((d) => d.inv.number).join(', ')}${s.mailHeld.length > 4 ? '…' : ''}). Held because ${canSendMail() ? 'they are over a week old or the contact has no email address' : 'email is not connected'}.</span>
       ${canSendMail() ? html`<button class="primary" onClick=${sendHeld}>Send now</button>` : html`<button onClick=${() => go('settings')}>Email settings</button>`}</div>`}
+    <${RemindersDue} />
     <div class="tiles">
       <a class="tile" href="#/sales"><div class="tile-name">Owed to you</div><div class="tile-figure">${fmt(ar.total, B)} <small>${B}</small></div>
         <div class=${ar.total - ar.buckets[0] > 0 ? 'tile-todo' : 'muted'}>${fmt(ar.total - ar.buckets[0], B)} overdue</div></a>
@@ -203,7 +205,7 @@ function App() {
       <button class="company" onClick=${async () => { await closeCompany(); go('companies'); }} title="Switch company">${s.company.name}<small>Switch company</small></button>
       <div class="nav" aria-label="Sections">${NAV_GROUPS.map(([head, items]) => html`<div class="nav-group" key=${head || items[0][0]}>
         ${head && html`<span class="nav-head">${head}</span>`}
-        ${items.map(([k, label]) => html`<a href=${`#/${k}`} class=${route[0] === k ? 'on' : ''} aria-current=${route[0] === k ? 'page' : undefined} key=${k}>${label}</a>`)}</div>`)}</div>
+        ${items.map(([k, label]) => html`<a href=${`#/${k}`} class=${route[0] === k ? 'on' : ''} aria-current=${route[0] === k ? 'page' : undefined} key=${k}>${label}${k === 'dashboard' && s.reminders.length > 0 && html`<span class="nav-count" title="Reminders due">${s.reminders.length}</span>`}</a>`)}</div>`)}</div>
       <button class="help-open ${helpOpen ? 'on' : ''}" onClick=${() => setHelpOpen(!helpOpen)} aria-expanded=${helpOpen}>Ask for help</button>
       <${DriveStatus} />
     </nav>

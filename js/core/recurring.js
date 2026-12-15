@@ -85,6 +85,8 @@ export function runRecurring(company, today, uid, rateFor = () => undefined) {
         // Cc and wording travel with the invoice, so a send by hand uses them too.
         ...(t.kind === 'sale' && parseEmails(r.cc).list.length ? { emailCc: parseEmails(r.cc).list } : {}),
         ...(t.kind === 'sale' && (r.email?.subject?.trim() || r.email?.body?.trim()) ? { emailText: { subject: (r.email.subject || '').trim(), body: (r.email.body || '').trim() } } : {}),
+        // So do its own reminders. Later changes to the repeating invoice reach invoices made from then on.
+        ...(t.kind === 'sale' && r.reminders ? { reminders: structuredClone(r.reminders) } : {}),
         ...(payIds.length ? { paymentProfileIds: payIds, paymentDetails: paymentText(company, payIds) } : {}),
         lines: t.lines.map((l) => ({ ...l, description: fillPlaceholders(l.description, date) })),
       });
@@ -120,5 +122,5 @@ export function previewRecurring(company, r) {
   const cc = parseEmails([r.cc || '', company.contacts.find((x) => x.id === inv.contactId)?.emailCc || ''].join(','));
   if (cc.bad.length) notes.push(`These Cc addresses do not look right and will be skipped: ${cc.bad.join(', ')}.`);
   if (email.sendAs === 'body' && !email.html.includes('cid:logo') && company.settings.logo) notes.push('The logo could not be attached.');
-  return { inv, d, email, notes, logo: company.settings.logo || '' };
+  return { inv, d, email, notes, logo: company.settings.logo || '', company: sandbox };
 }

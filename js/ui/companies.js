@@ -2,6 +2,8 @@ import { html, useState, useEffect, useRef, useStore, go, fmtDate, base, act, as
 import { state, update, uid, openCompany, createCompany, importCompany, removeCompany, clientId, setClientId, connectDrive, disconnectDrive,
   listRemote, openRemote, mailEnabled, canSendMail } from '../store/store.js';
 import { emailTemplate } from '../core/email.js';
+import { companySteps, cleanSteps } from '../core/reminders.js';
+import { StepsEditor } from './reminders.js';
 import { claudeKey, setClaudeKey } from '../store/billreader.js';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -81,7 +83,8 @@ export function Companies() {
 export function Settings() {
   const s = useStore();
   const c = s.company;
-  const seed = () => structuredClone({ name: c.name, logo: null, paymentProfiles: [], ...c.settings, email: { bccSelf: '', ...emailTemplate(c) } });
+  const seed = () => structuredClone({ name: c.name, logo: null, paymentProfiles: [], ...c.settings, email: { bccSelf: '', ...emailTemplate(c) },
+    reminders: { on: !!c.settings.reminders?.on, steps: companySteps(c) } });
   const [f, setF] = useState(seed);
   // What the form started from. Only fields changed since then are written, so settings that moved
   // underneath an open form (an invoice number used, a newer copy from Drive) are never put back.
@@ -105,13 +108,16 @@ export function Settings() {
     settings.fyStartMonth = +settings.fyStartMonth;
     settings.lockDate = settings.lockDate || null;
     for (const p of settings.paymentProfiles) if (!p.name.trim() || !p.text.trim()) throw new Error('Each set of payment details needs a name and some text.');
+    // Reminder steps are checked only when they are in use or were changed, so an untouched list never blocks a save.
+    if (settings.reminders.on || JSON.stringify(settings.reminders.steps) !== JSON.stringify(start.current.reminders.steps)) settings.reminders = { on: settings.reminders.on, steps: cleanSteps(settings.reminders.steps, uid) };
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const { name: name0, ...before } = start.current;
     await update((d) => {
       if (name.trim() !== name0) d.name = name.trim();
       for (const k of Object.keys(settings)) if (!same(settings[k], before[k])) d.settings[k] = settings[k];
     });
-    const fresh = structuredClone({ name: state.company.name, logo: null, paymentProfiles: [], ...state.company.settings, email: { bccSelf: '', ...emailTemplate(state.company) } });
+    const fresh = structuredClone({ name: state.company.name, logo: null, paymentProfiles: [], ...state.company.settings, email: { bccSelf: '', ...emailTemplate(state.company) },
+      reminders: { on: !!state.company.settings.reminders?.on, steps: companySteps(state.company) } });
     start.current = fresh;
     setF(structuredClone(fresh));
     // The Google client ID and the Anthropic key belong to this browser, not the company; they save with the same button.
@@ -182,6 +188,14 @@ export function Settings() {
           <option value="pdf">As a PDF attachment</option><option value="body">Below the message, in the email</option></select><//>
         <${Field} label="Send me a copy (Bcc)" hint="Optional"><input type="email" value=${f.email.bccSelf} onInput=${(e) => setF({ ...f, email: { ...f.email, bccSelf: e.target.value } })} /><//>
       </div>
+    </div>
+
+    <div class="card" id="reminder-settings"><h3>Payment reminders</h3>
+      <p class="muted">Chase unpaid invoices on the days you set. When a reminder comes due it is listed on the dashboard and waits for you to press Send: nothing goes to a client by itself. Reminders stop once the invoice is paid.</p>
+      <label class="check"><input type="checkbox" checked=${f.reminders.on} onChange=${(e) => setF({ ...f, reminders: { ...f.reminders, on: e.target.checked } })} />
+        <span>Remind clients about unpaid invoices
+          <span class="hint">A contact or a repeating invoice can have its own reminders, or none. Each invoice also has a switch to stop them.</span></span></label>
+      ${f.reminders.on && html`<${StepsEditor} steps=${f.reminders.steps} onChange=${(steps) => setF({ ...f, reminders: { ...f.reminders, steps } })} />`}
     </div>
 
     <div class="card"><h3>Google Drive and Gmail</h3>

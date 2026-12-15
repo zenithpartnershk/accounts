@@ -7,6 +7,7 @@ import { analyse, buildJournals } from '../core/posting.js';
 import { runRecurring } from '../core/recurring.js';
 import { daysBetween } from '../core/reports.js';
 import { invoiceEmail, buildRawEmail, emailQueue } from '../core/email.js';
+import { dueReminders, reminderEmail } from '../core/reminders.js';
 import { invoicePdf } from './pdf.js';
 import { getRate } from './rates.js';
 import { readBill } from './billreader.js';
@@ -24,6 +25,7 @@ export const state = {
   driveMessage: '',
   conflict: null,     // { remote } while the user decides
   mailHeld: [],       // approved invoices waiting for a manual send
+  reminders: [],      // payment reminders due today, each waiting for a click
   undo: null,         // { label, before } for a few seconds after a change that can be taken back
 };
 
@@ -45,6 +47,7 @@ function setCompany(doc) {
   state.analysis = analysis;
   state.journals = journals;
   state.mailHeld = held;
+  state.reminders = doc ? dueReminders(doc, analysis, today()) : [];
 }
 
 async function refreshIndex() { state.index = await idb.listCompanies(); }
@@ -265,23 +268,57 @@ export async function openRemote(fileId) {
 
 export const canSendMail = () => drive.canSendMail();
 
-export async function sendInvoiceEmail(id) {
-  const d = state.analysis.docs.get(id);
-  const mail = invoiceEmail(state.company, d);
+// Send one built email from Gmail, with the invoice PDF attached where the company sends PDFs.
+async function deliver(mail) {
   if (!mail.to) throw new Error('This contact has no email address.');
   if (!drive.canSendMail()) throw new Error('Connect Google with email turned on (Settings) to send.');
   const attachments = [];
   if (mail.sendAs === 'pdf') {
-    // Never send an empty email: if the PDF cannot be made, nothing goes out and the invoice stays unsent.
+    // Never send an empty email: if the PDF cannot be made, nothing goes out.
     try { attachments.push({ name: mail.attachName, mime: 'application/pdf', base64: (await invoicePdf(mail.pdfHtml)).base64 }); }
     catch (e) { throw new Error(`The invoice PDF could not be made (${e.message}). Nothing was sent. In Settings, Invoice email, you can choose to put the invoice in the email instead.`); }
   }
   await drive.sendMail(buildRawEmail({ ...mail, attachments }));
+}
+
+export async function sendInvoiceEmail(id) {
+  await deliver(invoiceEmail(state.company, state.analysis.docs.get(id)));
   await update((c) => {
     const inv = c.invoices.find((i) => i.id === id);
     inv.sentAt = new Date().toISOString();
     delete inv.emailPending;
   });
+}
+
+// ---- Payment reminders ----
+
+const logReminder = (id, entry, opts) => update((c) => {
+  const inv = c.invoices.find((i) => i.id === id);
+  inv.reminderLog = [...(inv.reminderLog || []), entry];
+}, opts);
+const dueItem = (id, stepId) => {
+  const item = state.reminders.find((x) => x.d.inv.id === id && x.step.id === stepId);
+  if (!item) throw new Error('This reminder is no longer due. The invoice may have been paid or the reminder already sent.');
+  return item;
+};
+
+// Send one reminder from the due list and note it on the invoice. A second press while the first is on its way does nothing.
+const inFlight = new Set();
+export async function sendReminder(id, stepId) {
+  if (inFlight.has(id)) return;
+  const item = dueItem(id, stepId);
+  inFlight.add(id);
+  try {
+    const mail = reminderEmail(state.company, item.d, item.step, today());
+    await deliver(mail);
+    await logReminder(id, { stepId, offset: item.step.offset, on: today(), to: mail.to, subject: mail.subject });
+  } finally { inFlight.delete(id); }
+}
+
+// Pass over one reminder without sending it. The next step is still offered when its day comes.
+export async function skipReminder(id, stepId) {
+  const item = dueItem(id, stepId);
+  await logReminder(id, { stepId, offset: item.step.offset, on: today(), skipped: true }, { undo: 'Reminder skipped' });
 }
 
 // Send repeating invoices flagged for auto email. Returns how many went out.

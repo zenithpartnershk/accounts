@@ -991,6 +991,171 @@ TRANSFER-80,${dmy(3)},"${dmy(3)} 09:00:00.000",20.00,EUR,"Received money from Eu
     await page.getByRole('dialog', { name: 'Sample email' }).getByRole('button', { name: 'Close' }).click();
   });
 
+  await step('Payment reminders: steps in Settings, due list asks first, sends once, stops when paid or switched off', async () => {
+    // Off to start: nothing on the dashboard.
+    await go('dashboard');
+    assert.equal(await page.locator('#reminders-due').count(), 0);
+    await go('settings');
+    const card = page.locator('#reminder-settings');
+    await card.getByLabel('Remind clients about unpaid invoices').check();
+    assert.equal(await card.locator('fieldset.rem-step').count(), 4);
+    // A reminder with no subject is refused and the box is marked.
+    const third = card.locator('fieldset.rem-step').nth(2);
+    const subject = await field('Subject', third).inputValue();
+    await field('Subject', third).fill('');
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await errorToast('Reminder 3 needs a subject');
+    assert.equal(await field('Subject', third).getAttribute('aria-invalid'), 'true');
+    await field('Subject', third).fill(subject);
+    if (shots) await card.screenshot({ path: `${shots}/reminders-settings.png` });
+    await page.getByRole('button', { name: 'Save settings' }).click();
+    await toast('Settings saved');
+
+    // An invoice ten days overdue: one reminder is offered, the latest step that has passed.
+    const sent = drive.mail.length;
+    await newDoc('sales/new', { contact: 'Client One', date: daysAgo(40), lines: [{ desc: 'Chase me', qty: '1', price: '300', account: '4000 Sales' }], taxMode: 'none' });
+    await field('Due date').fill(daysAgo(10));
+    await approve();
+    const num = await docNumber();
+    await page.getByText(/A reminder is due now \(7 days after the due date\)/).waitFor();
+    await go('dashboard');
+    const due = page.locator('#reminders-due');
+    const row = due.locator('tr', { hasText: num });
+    assert.equal(await row.count(), 1);
+    assert.match(await row.innerText(), /300\.00[\s\S]*10 days overdue[\s\S]*7 days after the due date/);
+    await row.getByText('not emailed from the app').waitFor();
+    await page.locator('nav.side .nav-count').waitFor();
+    await expectMail(sent);                                             // listing a reminder sends nothing
+    // Preview shows the exact email and what to check; Send is the only thing that sends.
+    await row.getByRole('button', { name: 'Preview' }).click();
+    const text = await dialog().innerText();
+    assert.match(text, /one@example\.com/);
+    assert.match(text, new RegExp(`Invoice ${num} is 10 days overdue`));
+    assert.match(text, /300\.00 is still unpaid/);
+    assert.match(text, /never emailed from the app/);
+    await dialog().getByRole('button', { name: 'Send' }).click();
+    await toast('Reminder sent');
+    await expectMail(sent + 1);
+    const m = decodeMail(drive.mail.at(-1));
+    assert.match(m.head, new RegExp(`^To: one@example\\.com\\r\\nSubject: Invoice ${num} is 10 days overdue\\r\\n`));
+    assert.match(m.message, /was due on .* and HKD 300\.00 is still unpaid/);
+    assert.equal(m.pdf.subarray(0, 5).toString(), '%PDF-');
+    assert.match(m.pdfHead, new RegExp(`filename="Invoice ${num}\\.pdf"`));
+    // Sent once: the row is gone and stays gone after a reload.
+    await row.waitFor({ state: 'detached' });
+    await page.reload();
+    await page.locator('.page h1').first().waitFor();
+    assert.equal(await page.locator('#reminders-due tr', { hasText: num }).count(), 0);
+    // The invoice keeps the history and says what comes next.
+    await page.goto(url + '#/sales');
+    await page.locator('tr', { hasText: num }).first().click();
+    await page.getByText(/reminder sent \(7 days after the due date\) to one@example\.com/).waitFor();
+    await page.getByText(/Next: 14 days after the due date/).waitFor();
+    // Stopping reminders is saved at once, and an ordinary Save keeps both the switch and the history.
+    await page.getByLabel('Send payment reminders for this invoice').uncheck();
+    await toast('Reminders stopped for this invoice');
+    await field('Reference').fill('chased');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await toast('Approved');
+    await page.reload();
+    await page.locator('.page h1').first().waitFor();
+    assert.equal(await page.getByLabel('Send payment reminders for this invoice').isChecked(), false);
+    await page.getByText(/reminder sent \(7 days after the due date\)/).waitFor();
+    await page.getByText('Stopped. No reminder will be offered for this invoice.').waitFor();
+
+    // Twenty days overdue: only the 14-day step is offered, never the earlier ones as well. Skip can be undone; paying removes it.
+    await newDoc('sales/new', { contact: 'Client One', date: daysAgo(50), lines: [{ desc: 'Older', qty: '1', price: '120', account: '4000 Sales' }], taxMode: 'none' });
+    await field('Due date').fill(daysAgo(20));
+    await approve();
+    const num2 = await docNumber();
+    await go('dashboard');
+    const row2 = page.locator('#reminders-due tr', { hasText: num2 });
+    assert.equal(await row2.count(), 1);
+    assert.match(await row2.innerText(), /20 days overdue[\s\S]*14 days after the due date/);
+    await row2.getByRole('button', { name: 'Skip' }).click();
+    await row2.waitFor({ state: 'detached' });
+    await page.locator('.toast', { hasText: 'Reminder skipped' }).getByRole('button', { name: 'Undo' }).click();
+    await row2.waitFor();
+    await row2.getByRole('link').click();
+    await page.getByRole('button', { name: 'Record payment' }).click();
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await toast('Recorded');
+    await page.getByText('Paid in full, so no more reminders.').waitFor();
+    await go('dashboard');
+    assert.equal(await page.locator('#reminders-due tr', { hasText: num2 }).count(), 0);
+
+    // A contact with no address is listed but cannot be sent; set to never, it is not listed at all.
+    await newDoc('sales/new', { contact: 'Client Two', date: daysAgo(30), lines: [{ desc: 'No address', qty: '1', price: '80', account: '4000 Sales' }], taxMode: 'none' });
+    await field('Due date').fill(daysAgo(8));
+    await approve();
+    const num3 = await docNumber();
+    await go('dashboard');
+    const row3 = page.locator('#reminders-due tr', { hasText: num3 });
+    await row3.getByText('no email address').waitFor();
+    assert.equal(await row3.getByRole('button', { name: 'Send' }).isDisabled(), true);
+    await go('contacts');
+    await page.locator('tr', { hasText: 'Client Two' }).first().click();
+    await field('Payment reminders', dialog()).selectOption({ label: 'Never send reminders' });
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await toast('Saved');
+    await go('dashboard');
+    assert.equal(await page.locator('#reminders-due tr', { hasText: num3 }).count(), 0);
+    await expectMail(sent + 1);
+
+    // A repeating invoice starts from the level above and can take its own steps, with a sample of each.
+    await go('repeating/new');
+    await field('To').selectOption({ label: 'Client One' });
+    await fillLine(0, { desc: 'Retainer', price: '500', account: '4000 Sales' });
+    const rep = page.locator('#repeat-reminders');
+    assert.equal(await rep.locator('.rem-list li').count(), 4);
+    await field('Payment reminders', rep).selectOption({ label: 'Own reminders' });
+    assert.equal(await rep.locator('fieldset.rem-step').count(), 4);
+    await rep.getByRole('button', { name: 'Remove reminder 1' }).click();
+    await rep.getByRole('button', { name: 'Remove reminder 1' }).click();
+    const firstOwn = rep.locator('fieldset.rem-step').first();
+    await firstOwn.getByLabel('Reminder 1 days').fill('5');
+    await field('Subject', firstOwn).fill('Retainer [Number] unpaid after [Days Overdue] days');
+    assert.equal(await rep.locator('details.rem-sample').count(), 2);
+    await rep.locator('details.rem-sample summary').first().click();
+    await rep.locator('details.rem-sample').first().getByText(/unpaid after 5 days/).waitFor();
+    await page.locator('label.field', { hasText: 'Repeat every' }).locator('select').selectOption('week');
+    await field('Next invoice date').fill(daysAgo(12));
+    await field('Due after').fill('0');
+    await field('Create as').selectOption('approved');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await answer('Create them');
+    await toast('Saved');
+    // Its invoices carry those steps: 12 and 5 days overdue, each offered the 5-day step in the rule's own words.
+    await page.waitForFunction(() => document.body.dataset.route === '#/repeating');
+    await go('dashboard');
+    const own = page.locator('#reminders-due tr', { hasText: '5 days after the due date' });
+    await own.first().waitFor();
+    assert.equal(await own.count(), 2);
+    // The list fits a phone: no sideways scroll, and its buttons are big enough to press.
+    await page.setViewportSize({ width: 390, height: 800 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, 'no sideways scroll with reminders listed');
+    for (const b of await page.locator('#reminders-due button').all()) assert.ok((await b.boundingBox()).height >= 44, 'reminder buttons are 44px on a phone');
+    if (shots) await page.screenshot({ path: `${shots}/reminders-phone.png`, fullPage: false });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    if (shots) await page.locator('#reminders-due').screenshot({ path: `${shots}/reminders-due.png` });
+    await own.first().getByRole('button', { name: 'Preview' }).click();
+    assert.match(await dialog().innerText(), /Retainer UAT-\d+ unpaid after 12 days[\s\S]*Wording from its repeating invoice|Wording from its repeating invoice[\s\S]*Retainer UAT-\d+ unpaid after 12 days/);
+    await dialog().getByRole('button', { name: 'Close' }).click();
+    // Send all asks first, then sends every row that has an address.
+    const ready = await page.locator('#reminders-due tbody tr').count();
+    await page.getByRole('button', { name: `Send all ${ready}` }).click();
+    assert.match(await answer('Send'), /check the bank first/);
+    await toast(`${ready} reminders sent`);
+    await expectMail(sent + 1 + ready);
+    assert.equal(await page.locator('#reminders-due').count(), 0);
+    // Stop the rule so later steps are not affected.
+    await go('repeating');
+    await page.locator('tr', { hasText: '500.00' }).last().click();
+    await page.getByRole('button', { name: 'Delete' }).click();
+    await toast('Repeating invoice deleted');
+    await page.waitForFunction(() => document.body.dataset.route === '#/repeating');
+  });
+
   await step('Uploaded bill is saved to Drive and can be opened', async () => {
     await go('bills');
     const pdf = makePdf(['ZED PRINT LIMITED', 'Invoice No: ZP-77', 'Invoice Date: 14/11/2026', 'Business cards  HKD 300.00', 'Total Due  HKD 300.00']);

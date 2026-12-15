@@ -203,14 +203,14 @@ try {
   assert.match(await page.locator('.report-table').innerText(), /Acme Ltd\s+5,000\.00/);
 
   // upload a bill (PDF with a text layer), read on this device into a draft
-  const billLines = ['ACME CLOUD LIMITED', 'Tax Invoice', 'Invoice No: AC-20417', 'Invoice Date: 14/11/2026', 'Due Date: 14/12/2026',
+  const billLines = ['ACME CLOUD LIMITED', 'Tax Invoice', 'Invoice No: AC-20417', 'Invoice Date: 14/11/2026', 'Due Date: 14/12/2030',
     'Hosting subscription November        HKD 1,200.00', 'Total Due       HKD 1,200.00'];
   await page.goto(url + '#/bills');
   await page.locator('label.button input[type=file]').setInputFiles({ name: 'acme.pdf', mimeType: 'application/pdf', buffer: makePdf(billLines) });
   await page.getByRole('heading', { name: /Bill AC-20417/ }).waitFor();
   await page.getByText('Read from acme.pdf on this device').waitFor();
   assert.equal(await field('Date').inputValue(), '2026-11-14');
-  assert.equal(await field('Due date').inputValue(), '2026-12-14');
+  assert.equal(await field('Due date').inputValue(), '2030-12-14');
   assert.equal(await page.locator('.lines-table tbody tr').first().locator('input.num').nth(1).inputValue(), '1200.00');
   assert.match(await page.locator('.lines-table tbody tr select').first().evaluate((el) => el.selectedOptions[0].textContent), /6350 Software/);
   await page.getByText('original file was not kept').waitFor();

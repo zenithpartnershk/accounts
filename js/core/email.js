@@ -91,13 +91,15 @@ export function parseEmails(text) {
   return { list, bad };
 }
 
-export function fillEmail(text, company, d) {
+// extra: more [tags] for this one email, e.g. { 'days overdue': '7' }.
+export function fillEmail(text, company, d, extra = {}) {
   const inv = d.inv;
   const contact = company.contacts.find((c) => c.id === inv.contactId) || {};
   const v = {
     type: docTitle(inv).toLowerCase(), number: inv.number || '', company: company.name, contact: contact.recipient || contact.name || '', recipient: contact.recipient || '', 'contact company': contact.company || contact.name || '',
     currency: inv.currency, total: formatAmount(d.totals.total, inv.currency), 'due date': longDate(inv.dueDate), date: longDate(inv.date), reference: inv.reference || '',
     'amount due': formatAmount(d.outstanding, inv.currency),
+    ...extra,
   };
   return String(text || '').replace(/\[([a-z ]+)\]/gi, (all, k) => (k.toLowerCase() in v ? v[k.toLowerCase()] : all));
 }
@@ -149,20 +151,23 @@ export function buildRawEmail({ to, cc, bcc, subject, html, inline = [], attachm
 
 // sendAs 'pdf': html is the message only; the invoice is in pdfHtml, to be turned into the attachment named attachName.
 // sendAs 'body': the invoice sits under the message and the logo travels inline.
-export function invoiceEmail(company, d) {
+// wording: { subject, body, vars } replaces the invoice wording, for payment reminders.
+export function invoiceEmail(company, d, wording) {
   const contact = company.contacts.find((c) => c.id === d.inv.contactId) || {};
   const tpl = emailTemplate(company, contact);
   // Order: the invoice's own wording (from a repeating invoice), then the contact's, then Settings.
   if (d.inv.emailText?.subject) tpl.subject = d.inv.emailText.subject;
   if (d.inv.emailText?.body) tpl.body = d.inv.emailText.body;
-  const message = `<div style="font-family:Inter,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#222;margin-bottom:28px">${nl(fillEmail(tpl.body, company, d))}</div>`;
+  if (wording) { tpl.subject = wording.subject; tpl.body = wording.body; }
+  const text = fillEmail(tpl.body, company, d, wording?.vars);
+  const message = `<div style="font-family:Inter,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#222;margin-bottom:28px">${nl(text)}</div>`;
   const logo = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(company.settings.logo || '');
   const asPdf = tpl.sendAs === 'pdf';
   const to = contact.email || '';
   const cc = parseEmails([contact.emailCc || '', ...(d.inv.emailCc || [])].join(',')).list.filter((x) => x.toLowerCase() !== to.toLowerCase()).join(', ');
   return {
-    to, cc, bcc: tpl.bccSelf || '', sendAs: tpl.sendAs,
-    subject: fillEmail(tpl.subject, company, d).replace(/^./, (c) => c.toUpperCase()),
+    to, cc, bcc: tpl.bccSelf || '', sendAs: tpl.sendAs, text,
+    subject: fillEmail(tpl.subject, company, d, wording?.vars).replace(/^./, (c) => c.toUpperCase()),
     html: asPdf ? message : message + invoiceHtml(company, d, { logoSrc: logo ? 'cid:logo' : null }),
     inline: !asPdf && logo ? [{ cid: 'logo', mime: logo[1], base64: logo[2] }] : [],
     pdfHtml: asPdf ? invoiceHtml(company, d) : '',
