@@ -513,3 +513,13 @@ button.link, .row-open { min-height: 0; }
   .rem-table td small { margin-left: var(--space-2); }
   .rem-table td.row-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 }
+
+/* ---- help panel: pictures ---- */
+.help.drop { outline: 2px dashed var(--color-accent); outline-offset: -6px; }
+.help-send { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.help-send label.button.disabled { cursor: not-allowed; }
+.pics { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-1); }
+.pics img { display: block; max-width: 100%; max-height: 180px; border: 1px solid var(--color-divider); background: #fff; }
+.pics.waiting img { height: 64px; width: auto; max-width: 120px; object-fit: cover; }
+.pics .pic { position: relative; display: inline-flex; }
+.pics .pic button.icon { position: absolute; top: 0; right: 0; background: var(--color-bg); border: 1px solid var(--color-divider); }

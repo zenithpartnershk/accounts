@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runChecks } from '../js/core/checks.js';
-import { TOOLS, runTool, validateInput } from '../js/core/helpertools.js';
+import { TOOLS, runTool, validateInput, helperMessages, MAX_HELPER_IMAGES } from '../js/core/helpertools.js';
 import { analyse, buildJournals } from '../js/core/posting.js';
 import { newCompany } from '../js/store/schema.js';
 
@@ -122,4 +122,33 @@ test('tools: figures match the books and nothing is changed', () => {
   const many = runTool('list_documents', { kind: 'invoice' }, ctx(c));
   assert.equal(many.rows.length, 60);
   assert.equal(many.truncated, true);
+});
+
+test('helper conversation: pictures go before the words, and only recent ones are sent again', () => {
+  const pic = (n) => ({ name: `p${n}.png`, mime: 'image/jpeg', base64: `DATA${n}`, url: 'data:image/jpeg;base64,x' });
+  // Plain text stays a plain string, with the page named on the last question only.
+  assert.deepEqual(helperMessages([{ role: 'assistant', text: 'stray' }, { role: 'user', text: 'Hi' }, { role: 'assistant', text: 'Yes?' }, { role: 'user', text: 'How?' }], 'Bills'),
+    [{ role: 'user', content: 'Hi' }, { role: 'assistant', content: 'Yes?' }, { role: 'user', content: 'How?\n\n(I am on the Bills page.)' }]);
+  assert.deepEqual(helperMessages([], 'Bills'), []);
+  const one = helperMessages([{ role: 'user', text: 'What is this?', images: [pic(1), pic(2)] }], 'Bank');
+  assert.deepEqual(one[0].content, [
+    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'DATA1' } },
+    { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'DATA2' } },
+    { type: 'text', text: 'What is this?\n\n(I am on the Bank page.)' }]);
+  assert.ok(!JSON.stringify(one).includes('"url"'), 'the preview copy is not sent');
+  // A picture with no words still asks something.
+  assert.equal(helperMessages([{ role: 'user', text: '', images: [pic(1)] }])[0].content.at(-1).text, 'Please look at the attached picture.');
+  // Never more than the limit in one question.
+  assert.equal(helperMessages([{ role: 'user', text: 'x', images: Array.from({ length: 9 }, (_, i) => pic(i)) }])[0].content.filter((b) => b.type === 'image').length, MAX_HELPER_IMAGES);
+  // Three questions with pictures: the oldest keeps its words and a note, the newest two keep their pictures.
+  const long = helperMessages([
+    { role: 'user', text: 'first', images: [pic(1)] }, { role: 'assistant', text: 'a' },
+    { role: 'user', text: 'second', images: [pic(2), pic(3)] }, { role: 'assistant', text: 'b' },
+    { role: 'user', text: 'no picture' }, { role: 'assistant', text: 'c' },
+    { role: 'user', text: 'third', images: [pic(4)] }]);
+  assert.equal(long[0].content, 'first\n\n(1 picture was attached here earlier and is no longer included.)');
+  assert.equal(long[2].content[0].source.data, 'DATA2');
+  assert.equal(long[4].content, 'no picture');
+  assert.equal(long[6].content[0].source.data, 'DATA4');
+  assert.ok(!JSON.stringify(long).includes('DATA1'));
 });

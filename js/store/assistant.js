@@ -4,7 +4,7 @@
 // read-only tools, and what those tools return about the open company is sent too.
 import { claudeKey } from './billreader.js';
 import { APP_GUIDE, HELPER_SYSTEM, BOOKS_SYSTEM } from '../core/guide.js';
-import { TOOLS, runTool } from '../core/helpertools.js';
+import { TOOLS, runTool, helperMessages } from '../core/helpertools.js';
 
 const KEEP_TURNS = 20;
 const MAX_ROUNDS = 8; // tool round-trips allowed for one question
@@ -17,19 +17,14 @@ export const setBooksAccess = (companyId, allow) => { try { localStorage.setItem
 const STAGE = { get_overview: 'the overview', run_checks: 'the automatic checks', get_report: 'a report', list_documents: 'your documents', get_document: 'a document',
   list_accounts: 'the chart of accounts', account_transactions: 'an account', list_bank_lines: 'bank lines', list_contacts: 'contacts', list_repeating: 'repeating invoices' };
 
-// history: [{ role: 'user' | 'assistant', text }], ending with the new question.
+// history: [{ role: 'user' | 'assistant', text, images? }], ending with the new question. images: [{ mime, base64 }] from helperImage.
 // opts.books: a function returning { company, analysis, journals, today } when the helper may read the books, else null.
 // opts.onText(answerSoFar), opts.onStage(text) report progress. Returns the full answer.
 export async function askHelper(history, { screen, books = null, onText = () => {}, onStage = () => {} } = {}) {
   if (!claudeKey()) throw new Error('Add an Anthropic API key in Settings to use the helper.');
   const { default: Anthropic } = await import('../../vendor/anthropic-sdk.js');
   const client = new Anthropic({ apiKey: claudeKey(), dangerouslyAllowBrowser: true });
-  const turns = history.slice(-KEEP_TURNS);
-  const first = turns.findIndex((t) => t.role === 'user'); // the API needs a user turn first
-  const messages = turns.slice(first).map((t, i, all) => ({
-    role: t.role,
-    content: i === all.length - 1 && screen ? `${t.text}\n\n(I am on the ${screen} page.)` : t.text,
-  }));
+  const messages = helperMessages(history.slice(-KEEP_TURNS), screen);
   const request = {
     model: 'claude-sonnet-5-5',
     max_tokens: 16000,
@@ -75,4 +70,30 @@ export async function askHelper(history, { screen, books = null, onText = () => 
     if (e instanceof Anthropic.APIError) throw new Error(`Anthropic returned an error (${e.status}).`);
     throw e;
   }
+}
+
+// Make a photo or screenshot ready to send: any picture the browser can open becomes a JPEG no larger
+// than the model reads anyway (1568px on the long side), so a phone photo of several megabytes goes as a few hundred KB.
+// Returns { name, mime, base64, url } where url shows it in the chat.
+export async function helperImage(file) {
+  if (!/^image\//.test(file.type || '') && !/\.(png|jpe?g|gif|webp|heic|heif|bmp)$/i.test(file.name || '')) throw new Error(`${file.name || 'That file'} is not a picture. Attach a photo or a screenshot.`);
+  const src = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error(`${file.name || 'That picture'} could not be opened by this browser. Try a PNG or JPEG, or take a screenshot of it.`));
+      i.src = src;
+    });
+    const scale = Math.min(1, 1568 / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';                       // see-through screenshots would turn black as JPEG
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const url = canvas.toDataURL('image/jpeg', 0.85);
+    return { name: file.name || 'picture', mime: 'image/jpeg', base64: url.split(',')[1], url };
+  } finally { URL.revokeObjectURL(src); }
 }

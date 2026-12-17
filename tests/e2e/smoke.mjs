@@ -320,6 +320,42 @@ try {
   await shot('help');
   assert.equal(helpCalls[0].tools, undefined); // books access not given yet: no tools, nothing to read
 
+  // pictures: a file that is not a picture is refused; a screenshot is shown, can be removed, and goes out ahead of the words as a JPEG
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const attach = page.locator('.help-ask input[type=file]');
+  await attach.setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') });
+  await page.locator('.help-ask [role=alert]', { hasText: 'notes.txt is not a picture' }).waitFor();
+  assert.equal(await page.locator('.pics.waiting img').count(), 0);
+  await attach.setInputFiles([{ name: 'screen.png', mimeType: 'image/png', buffer: png }, { name: 'second.png', mimeType: 'image/png', buffer: png }]);
+  await page.locator('.pics.waiting img').nth(1).waitFor();
+  await page.getByRole('button', { name: 'Remove second.png' }).click();
+  assert.equal(await page.locator('.pics.waiting img').count(), 1);
+  await page.getByText('Pictures you attach are sent to Anthropic').waitFor();
+  const before = helpCalls.length;
+  await page.getByLabel('Your question').fill('What is wrong on this screen?');
+  await page.getByLabel('Your question').press('Enter');
+  await page.waitForFunction(() => document.querySelectorAll('.msg.assistant').length === 3 && !document.querySelector('.help-ask button').textContent.includes('Answering'));
+  const sentPic = helpCalls[before].messages.at(-1).content;
+  assert.deepEqual(sentPic.map((b) => b.type), ['image', 'text']);
+  assert.equal(sentPic[0].source.type, 'base64');
+  assert.equal(sentPic[0].source.media_type, 'image/jpeg');
+  assert.equal(Buffer.from(sentPic[0].source.data, 'base64').subarray(0, 3).toString('hex'), 'ffd8ff', 'a real JPEG went out');
+  assert.equal(sentPic[1].text, 'What is wrong on this screen?\n\n(I am on the Bills page.)');
+  assert.equal(await page.locator('.msg.user .pics img').count(), 1);       // shown in the chat
+  assert.equal(await page.locator('.pics.waiting').count(), 0);              // and cleared from the box
+  // a picture alone is a question too, pasted straight into the box
+  await page.getByLabel('Your question').evaluate((el, b64) => {
+    const file = new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], 'pasted.png', { type: 'image/png' });
+    const dt = new DataTransfer(); dt.items.add(file);
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, png.toString('base64'));
+  await page.locator('.pics.waiting img').waitFor();
+  await page.locator('.help-ask button[type=submit]').click();
+  await page.waitForFunction(() => document.querySelectorAll('.msg.assistant').length === 4 && !document.querySelector('.help-ask button').textContent.includes('Answering'));
+  assert.equal(helpCalls.at(-1).messages.at(-1).content.at(-1).text, 'Please look at the attached picture.\n\n(I am on the Bills page.)');
+  assert.equal(helpCalls.at(-1).messages.filter((m) => Array.isArray(m.content)).length, 2);
+  await shot('help-picture');
+
   // allow books access: the helper calls a read-only tool, gets the findings back, then answers
   await page.unroute('https://api.anthropic.com/**');
   const bookCalls = [];

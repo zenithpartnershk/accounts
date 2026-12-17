@@ -174,3 +174,30 @@ export function runTool(name, input, { company, analysis, journals, today }) {
       return { error: `No such tool: ${name}` };
   }
 }
+
+// ---- the conversation as the API wants it ----
+
+export const MAX_HELPER_IMAGES = 4;   // per question
+const IMAGE_TURNS_KEPT = 2;           // older pictures are dropped from what is sent, to keep each question small
+
+// history: [{ role, text, images?: [{ mime, base64 }] }], ending with the new question.
+// Pictures go first, then the words. Only the newest picture-bearing questions still carry their pictures;
+// earlier ones say that a picture was there, so the thread still reads right.
+export function helperMessages(history, screen) {
+  const first = history.findIndex((t) => t.role === 'user'); // the API needs a user turn first
+  const turns = first < 0 ? [] : history.slice(first);
+  const withPics = turns.map((t, i) => (t.role === 'user' && t.images?.length ? i : -1)).filter((i) => i >= 0);
+  const keep = new Set(withPics.slice(-IMAGE_TURNS_KEPT));
+  return turns.map((t, i) => {
+    const last = i === turns.length - 1;
+    const n = t.role === 'user' ? t.images?.length || 0 : 0;
+    let text = t.text || (n ? 'Please look at the attached picture.' : '');
+    if (n && !keep.has(i)) text += `\n\n(${n} picture${n === 1 ? ' was' : 's were'} attached here earlier and ${n === 1 ? 'is' : 'are'} no longer included.)`;
+    if (last && screen) text += `\n\n(I am on the ${screen} page.)`;
+    if (!n || !keep.has(i)) return { role: t.role, content: text };
+    return { role: t.role, content: [
+      ...t.images.slice(0, MAX_HELPER_IMAGES).map((p) => ({ type: 'image', source: { type: 'base64', media_type: p.mime, data: p.base64 } })),
+      { type: 'text', text },
+    ] };
+  });
+}
