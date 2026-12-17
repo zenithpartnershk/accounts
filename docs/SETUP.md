@@ -63,7 +63,7 @@ Automatic email goes out when the app is open and connected to Google, on or aft
 
 ## 4. Anthropic API key (optional)
 
-Needed for two things: Claude reading uploaded bills, and the help panel. Without it, bills are read on the device (weaker) and the help panel is off.
+Needed for three things: Claude reading uploaded bills, Claude reading transfer and payment confirmations on the Uploads page, and the help panel. Without it, bills are read on the device (weaker), confirmations are not read, and the help panel is off.
 
 1. Go to https://console.anthropic.com, sign in, and add a payment method.
 2. Create an API key. Set a low monthly spend limit on it; this app needs very little.

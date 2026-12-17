@@ -398,12 +398,12 @@ export function PaymentModal({ d, onClose, preset }) {
   return html`<${Modal} title=${`${inv.credit ? 'Refund' : 'Payment'}: ${inv.number || contactName(inv.contactId)}`} onClose=${onClose}>
     <div class="form-grid two">
       <${Field} label="Date"><input type="date" value=${p.date} onInput=${(e) => setP({ ...p, date: e.target.value })} /><//>
-      <${Field} label="Bank account" name="bank"><select value=${p.bankAccountId || ''} disabled=${!!preset?.bankAccountId} onChange=${(e) => setP({ ...p, bankAccountId: e.target.value, bankAmount: null })}>
+      <${Field} label="Bank account" name="bank"><select value=${p.bankAccountId || ''} disabled=${!!preset?.bankAccountId && !preset.loose} onChange=${(e) => setP({ ...p, bankAccountId: e.target.value, bankAmount: null })}>
         ${banks.map((b) => html`<option value=${b.id}>${b.name} (${b.currency || S})</option>`)}</select><//>
       <${Field} label=${`Amount (${inv.currency})`} hint=${`Owing ${fmt(d.outstanding, inv.currency)}`} name="amount">
         <${Money} value=${p.amount} currency=${inv.currency} onChange=${(v) => setP({ ...p, amount: v })} /><//>
       ${!sameCur && html`<${Field} label=${`Amount in bank (${B})`} name="bankAmount" hint=${p.amount && bankAmount ? `Rate ${impliedRate(p.amount, inv.currency, bankAmount, B)}` : ''}>
-        <${Money} value=${bankAmount} currency=${B} disabled=${preset?.bankAmount != null} onChange=${(v) => setP({ ...p, bankAmount: v })} /><//>`}
+        <${Money} value=${bankAmount} currency=${B} disabled=${preset?.bankAmount != null && !preset.loose} onChange=${(v) => setP({ ...p, bankAmount: v })} /><//>`}
       ${needRate && html`<${Field} label=${`Rate today: 1 ${B} = ? ${S}`} hint=${live.note}><input class="num" value=${p.rate} onInput=${(e) => { live.typed(); setP({ ...p, rate: e.target.value }); }} /><//>`}
     </div>
     <div class="modal-foot"><button onClick=${onClose}>Cancel</button><button class="primary" onClick=${save}>Save</button></div>

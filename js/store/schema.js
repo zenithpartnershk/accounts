@@ -42,6 +42,7 @@ export function newCompany({ name, baseCurrency = 'HKD', fyStartMonth = 1 }) {
     bankLines: [],
     journals: [],
     recurring: [],
+    inbox: [],   // uploaded confirmations waiting for approval: { id, addedAt, fileName, attachments, reading }
   };
 }
 
@@ -53,7 +54,7 @@ export function migrate(doc) {
   if ((doc.schemaVersion || 1) > SCHEMA_VERSION) {
     throw new Error('This file was saved by a newer version of the app');
   }
-  for (const k of ['contacts', 'invoices', 'payments', 'allocations', 'bankTxns', 'transfers', 'bankLines', 'journals', 'recurring']) {
+  for (const k of ['contacts', 'invoices', 'payments', 'allocations', 'bankTxns', 'transfers', 'bankLines', 'journals', 'recurring', 'inbox']) {
     doc[k] ||= [];
   }
   // v2: logo and payment detail sets

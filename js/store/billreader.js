@@ -26,7 +26,8 @@ function toBase64(file) {
 
 // ---- Claude ----
 
-async function readWithClaude(file, company) {
+// Send one file to Claude with instructions and get back an answer in the given shape.
+export async function askClaudeAboutFile(file, schema, prompt) {
   const { default: Anthropic, betaJSONSchemaOutputFormat } = await import('../../vendor/anthropic-sdk.js');
   // The key is the user's own and stays in this browser, so calling straight from the page is intended here.
   const client = new Anthropic({ apiKey: claudeKey(), dangerouslyAllowBrowser: true });
@@ -41,8 +42,8 @@ async function readWithClaude(file, company) {
       // If a safety check declines the request, let the API retry it on its default fallback model.
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
-      output_config: { format: betaJSONSchemaOutputFormat(EXTRACTION_SCHEMA) },
-      messages: [{ role: 'user', content: [fileBlock, { type: 'text', text: extractionPrompt(company) }] }],
+      output_config: { format: betaJSONSchemaOutputFormat(schema) },
+      messages: [{ role: 'user', content: [fileBlock, { type: 'text', text: prompt }] }],
     });
     if (res.stop_reason === 'refusal') throw new Error('Claude declined to read this file.');
     if (res.stop_reason === 'max_tokens' || !res.parsed_output) throw new Error('Claude\'s answer was cut short or could not be understood.');
@@ -56,6 +57,14 @@ async function readWithClaude(file, company) {
     if (e instanceof Anthropic.APIError) throw new Error(`Anthropic returned an error (${e.status}).`);
     throw e;
   }
+}
+
+const readWithClaude = (file, company) => askClaudeAboutFile(file, EXTRACTION_SCHEMA, extractionPrompt(company));
+
+// Size and type every reader accepts.
+export function checkFile(file) {
+  if (file.size > MAX_BYTES) throw new Error('That file is over 20 MB. Use a smaller scan.');
+  if (file.type !== 'application/pdf' && !IMAGE_TYPES.includes(file.type)) throw new Error('Use a PDF, JPG, PNG or WebP file.');
 }
 
 // ---- on device ----
@@ -138,8 +147,7 @@ async function readOnDevice(file, company, onStage) {
 
 // -> { extraction, reader: 'claude' | 'device', note }
 export async function readBill(file, company, onStage) {
-  if (file.size > MAX_BYTES) throw new Error('That file is over 20 MB. Use a smaller scan.');
-  if (file.type !== 'application/pdf' && !IMAGE_TYPES.includes(file.type)) throw new Error('Use a PDF, JPG, PNG or WebP file.');
+  checkFile(file);
   if (claudeKey()) {
     try {
       onStage?.('Sending to Claude…');

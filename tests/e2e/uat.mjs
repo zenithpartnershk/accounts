@@ -1176,6 +1176,122 @@ TRANSFER-80,${dmy(3)},"${dmy(3)} 09:00:00.000",20.00,EUR,"Received money from Eu
     await popup.close().catch(() => {});
   });
 
+  await step('Uploads: confirmations are read, matched and entered only after approval', async () => {
+    const blank = { kind: 'other', date: '', fromName: '', toName: '', ourFromAccountCode: '', ourToAccountCode: '', sentAmount: '', sentCurrency: '', receivedAmount: '', receivedCurrency: '',
+      fee: '', feeCurrency: '', reference: '', invoiceNumbers: [], unsure: [], notes: '' };
+    const replies = [], asked = [];
+    await page.route('https://api.anthropic.com/**', async (route) => {
+      const req = route.request();
+      const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+      if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+      const sent = JSON.stringify(req.postDataJSON());
+      asked.push(sent);
+      const codeOf = (name) => sent.match(new RegExp(`(\\d+) ${name} \\(`))?.[1] || '';
+      const next = replies.shift();
+      const reply = typeof next === 'function' ? next(codeOf) : next;
+      return route.fulfill({ contentType: 'application/json', headers: cors, body: JSON.stringify({ id: 'msg_u', type: 'message', role: 'assistant', model: 'claude-sonnet-5-5',
+        content: [{ type: 'text', text: JSON.stringify(reply) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } }) });
+    });
+    await page.evaluate(() => localStorage.setItem('anthropicKey', 'sk-ant-test-key'));
+
+    await newDoc('bills/new', { contact: 'Inbox Vendor', date: TODAY, lines: [{ desc: 'Paper', qty: '1', price: '1234.50', account: '6200 Office Expenses' }], taxMode: 'none' });
+    await approve();
+    const billHash = await page.evaluate(() => location.hash);
+    await newDoc('sales/new', { contact: 'Inbox Client', date: TODAY, lines: [{ desc: 'Advice', qty: '1', price: '4321', account: '4000 Sales' }], taxMode: 'none' });
+    await approve();
+    const invHash = await page.evaluate(() => location.hash);
+
+    const card = (name) => page.locator(`.inbox-card[data-upload="${name}"]`);
+    const upload = async (name, reply) => {
+      replies.push(reply);
+      await go('inbox');
+      await page.locator('label.button input[type=file]').setInputFiles({ name, mimeType: 'application/pdf', buffer: makePdf(['Payment confirmation', name]) });
+    };
+    const save = async () => { await dialog().getByRole('button', { name: 'Save' }).click(); await dialog().waitFor({ state: 'detached' }); };
+
+    // a payment to a supplier settles the one bill it matches, and the fee is entered beside it
+    await upload('pay.pdf', (code) => ({ ...blank, kind: 'payment_out', date: TODAY, toName: 'Inbox Vendor', ourFromAccountCode: code('HKD Main'), sentAmount: '1234.50', sentCurrency: 'HKD', fee: '15.00', feeCurrency: 'HKD', reference: 'Paper order' }));
+    await card('pay.pdf').waitFor({ timeout: 20000 });
+    assert.match(asked[0], /HKD Main \(HKD\)/, 'the reader is told the bank accounts');
+    assert.match(asked[0], /Inbox Vendor/, 'and the contacts');
+    assert.match(await page.locator('.nav a', { hasText: 'Uploads' }).innerText(), /1/, 'count in the menu');
+    assert.equal(await field('What to do', card('pay.pdf')).inputValue(), 'pay_bill');
+    assert.match(await field('Which bill', card('pay.pdf')).locator('option:checked').innerText(), /Inbox Vendor.*1,234\.50/);
+    // Bank Fees was archived in an earlier step: the fee cannot be entered until the account is back
+    assert.match(await card('pay.pdf').innerText(), /No bank fees account was found/);
+    assert.equal(await card('pay.pdf').locator('label.check input').isChecked(), false);
+    await go('accounts');
+    await page.locator('tr', { hasText: '6050' }).click();
+    await dialog().locator('input[type=checkbox]').uncheck();
+    await dialog().getByRole('button', { name: 'Save' }).click();
+    await dialog().waitFor({ state: 'detached' });
+    await go('inbox');
+    assert.equal(await card('pay.pdf').locator('label.check input').isChecked(), true, 'fee offered');
+    assert.ok([...drive.files.values()].some((f) => f.name.endsWith('pay.pdf')), 'the file is kept in Drive');
+    await page.goto(url + billHash);
+    assert.equal(await page.locator('.page-head .badge', { hasText: 'Paid' }).count(), 0, 'nothing entered before approval');
+    await go('inbox');
+    await card('pay.pdf').getByRole('button', { name: 'Review and approve' }).click();
+    await save();
+    await card('pay.pdf').waitFor({ state: 'detached' });
+    await page.goto(url + billHash);
+    await page.locator('.page-head .badge', { hasText: 'Paid' }).waitFor();
+    await go('bank'); await page.locator('.tile', { hasText: 'HKD Main' }).click();
+    await page.getByRole('button', { name: 'Account transactions' }).click();
+    await page.getByText('Transfer fee: pay.pdf').first().waitFor();
+
+    // money received settles the invoice
+    await upload('recv.pdf', (code) => ({ ...blank, kind: 'payment_in', date: TODAY, fromName: 'INBOX CLIENT', ourToAccountCode: code('HKD Main'), receivedAmount: '4321.00', receivedCurrency: 'HKD' }));
+    await card('recv.pdf').waitFor({ timeout: 20000 });
+    assert.equal(await field('What to do', card('recv.pdf')).inputValue(), 'receive_invoice');
+    await card('recv.pdf').getByRole('button', { name: 'Review and approve' }).click();
+    await save();
+    await page.goto(url + invHash);
+    await page.locator('.page-head .badge', { hasText: 'Paid' }).waitFor();
+
+    // a move between two own accounts becomes a transfer with both amounts
+    await upload('move.pdf', (code) => ({ ...blank, kind: 'own_transfer', date: TODAY, ourFromAccountCode: code('HKD Main'), ourToAccountCode: code('USD Account'), sentAmount: '780.00', sentCurrency: 'HKD', receivedAmount: '100.00', receivedCurrency: 'USD' }));
+    await card('move.pdf').waitFor({ timeout: 20000 });
+    assert.equal(await field('What to do', card('move.pdf')).inputValue(), 'transfer');
+    await card('move.pdf').getByRole('button', { name: 'Review and approve' }).click();
+    await save();
+    await card('move.pdf').waitFor({ state: 'detached' });
+
+    // no bill to match: offered as spend money, can be discarded and put back
+    await upload('shop.pdf', { ...blank, kind: 'payment_out', date: TODAY, toName: 'Mystery Shop', sentAmount: '55.00', sentCurrency: 'HKD', unsure: ['amount'] });
+    await card('shop.pdf').waitFor({ timeout: 20000 });
+    assert.equal(await field('What to do', card('shop.pdf')).inputValue(), 'spend');
+    assert.match(await card('shop.pdf').innerText(), /not sure of the amount/);
+    await card('shop.pdf').getByRole('button', { name: 'Add as a contact' }).click();
+    await toast('Contact added');
+    await page.setViewportSize({ width: 390, height: 800 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, 'no sideways scroll on a phone');
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/uploads-phone.png`, fullPage: true });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/uploads.png`, fullPage: true });
+    await card('shop.pdf').getByRole('button', { name: 'Discard' }).click();
+    await card('shop.pdf').waitFor({ state: 'detached' });
+    await page.locator('.toast.undo', { hasText: 'shop.pdf' }).getByRole('button', { name: 'Undo' }).click();
+    await card('shop.pdf').waitFor();
+    await card('shop.pdf').getByRole('button', { name: 'Discard' }).click();
+    await card('shop.pdf').waitFor({ state: 'detached' });
+
+    // a bill dropped in the same place becomes a draft bill
+    replies.push({ ...blank, kind: 'bill' });
+    await upload('newbill.pdf', { supplierName: 'Inbox Vendor', billNumber: 'IV-900', date: TODAY, dueDate: TODAY, currency: 'HKD', taxMode: 'none',
+      lines: [{ description: 'Ink', quantity: '1', unitPrice: '90.00', accountCode: '6200', taxRateName: '' }], total: '90.00', tax: '', unsure: [], notes: '' });
+    await page.waitForFunction(() => /^#\/bills\/.+/.test(location.hash), null, { timeout: 20000 });
+    await page.getByText('IV-900').first().waitFor();
+    await go('inbox');
+    await page.locator('tr', { hasText: 'newbill.pdf' }).waitFor();
+
+    // without a key the page says what it can and cannot read
+    await page.evaluate(() => localStorage.removeItem('anthropicKey'));
+    await page.reload();
+    await page.getByText('Without an Anthropic key every upload is read as a bill').waitFor();
+    await page.unroute('https://api.anthropic.com/**');
+  });
+
   await step('Disconnect: status shows it and edits stay local', async () => {
     await go('settings');
     await page.getByRole('button', { name: 'Disconnect' }).click();

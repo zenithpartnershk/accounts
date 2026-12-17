@@ -11,6 +11,7 @@ A small accounting app that runs in the browser. No server, no build step. Your 
 - Company logo and a payment details box on invoices, with saved payment details per currency; tick several bank accounts on one invoice to give the client a choice
 - Contacts carry a company name and the recipient's first and last name: both print on invoices, and emails can greet by first name
 - Upload a bill (PDF or photo) and have it read into a draft bill, by Claude or on the device
+- Uploads page: drop in transfer and payment confirmations too. Claude reads each one and proposes the entry (pay a bill, payment on an invoice, transfer, spend or receive money). You review and approve each before anything is entered
 - A help panel that answers questions about using the app and, if you allow it, reads your books to point out likely mistakes. You can attach photos or screenshots (button, paste or drag) for it to read
 - Suggested contact and account when reconciling; contacts created from bills and bank lines when the name is clear, flagged when not
 - Bank accounts in any currency, CSV statement import (Wise statements are recognised with no column setup), reconcile screen
@@ -46,7 +47,7 @@ node tests/e2e/smoke.mjs
 node tests/e2e/uat.mjs
 ```
 
-The first runs the accounting, sync, email, bill-reading and helper logic in Node, including one regression test per bug found so far. The second drives one long everyday flow in a headless browser. The third is the acceptance run: 62 named steps across every feature area, with stand-ins for Google Drive, Gmail and the rate service, reporting each step as PASS or FAIL. Both browser runs need Playwright.
+The first runs the accounting, sync, email, bill-reading and helper logic in Node, including one regression test per bug found so far. The second drives one long everyday flow in a headless browser. The third is the acceptance run: 63 named steps across every feature area, with stand-ins for Google Drive, Gmail and the rate service, reporting each step as PASS or FAIL. Both browser runs need Playwright.
 
 ## Things to know
 
@@ -85,6 +86,7 @@ Journals are never stored for invoices, payments or bank items. `js/core/posting
 | You email an invoice | That invoice | Gmail, sent as you |
 | A foreign currency is used | Currency codes and a date | The exchange rate services |
 | You upload a bill with an Anthropic key saved | The bill file, your account names, tax rate names and supplier names | Anthropic |
+| You upload a file on the Uploads page with an Anthropic key saved | The file, your company name, bank account names and codes, and contact names. A bill is then sent once more as in the row above | Anthropic |
 | You ask the help panel, books access off | Your question, the page you are on, and the app's own guide. Nothing from your books | Anthropic |
 | You ask the help panel, books access on | The above, plus whatever the helper looks up in that company: settings, accounts, documents, bank lines, reports, contact names | Anthropic |
 | You attach a picture in the help panel | That picture, shrunk, with your question. It is not saved in the books or in Drive | Anthropic |

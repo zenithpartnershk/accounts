@@ -8,12 +8,13 @@ import { ReportIndex, Report } from './reports.js';
 import { Companies, Settings } from './companies.js';
 import { HelpPanel } from './assistant.js';
 import { RemindersDue } from './reminders.js';
+import { Inbox } from './inbox.js';
 import { ChartFrame, Columns, Line, Bars, INK } from './charts.js';
 import { periodFor, cashByMonth, profitByMonth, bankTrend, cashExpected, agedReceivables, topCosts, topCustomers, incomeByAccount } from '../core/charts.js';
 
 // Navigation in groups. A null heading means the items stand on their own.
 const NAV_GROUPS = [
-  [null, [['dashboard', 'Dashboard']]],
+  [null, [['dashboard', 'Dashboard'], ['inbox', 'Uploads']]],
   ['Sales', [['sales', 'Invoices'], ['repeating', 'Repeating']]],
   ['Purchases', [['bills', 'Bills']]],
   ['Banking', [['bank', 'Bank']]],
@@ -150,6 +151,7 @@ function Screen({ route }) {
   const [a, b, c] = route;
   switch (a) {
     case 'dashboard': return html`<${Dashboard} />`;
+    case 'inbox': return html`<${Inbox} />`;
     case 'sales': case 'bills': {
       const kind = a === 'sales' ? 'sale' : 'bill';
       if (!b) return html`<${InvoiceList} key=${kind} kind=${kind} />`;
@@ -205,7 +207,7 @@ function App() {
       <button class="company" onClick=${async () => { await closeCompany(); go('companies'); }} title="Switch company">${s.company.name}<small>Switch company</small></button>
       <div class="nav" aria-label="Sections">${NAV_GROUPS.map(([head, items]) => html`<div class="nav-group" key=${head || items[0][0]}>
         ${head && html`<span class="nav-head">${head}</span>`}
-        ${items.map(([k, label]) => html`<a href=${`#/${k}`} class=${route[0] === k ? 'on' : ''} aria-current=${route[0] === k ? 'page' : undefined} key=${k}>${label}${k === 'dashboard' && s.reminders.length > 0 && html`<span class="nav-count" title="Reminders due">${s.reminders.length}</span>`}</a>`)}</div>`)}</div>
+        ${items.map(([k, label]) => html`<a href=${`#/${k}`} class=${route[0] === k ? 'on' : ''} aria-current=${route[0] === k ? 'page' : undefined} key=${k}>${label}${k === 'dashboard' && s.reminders.length > 0 && html`<span class="nav-count" title="Reminders due">${s.reminders.length}</span>`}${k === 'inbox' && s.company.inbox?.length > 0 && html`<span class="nav-count" title="Uploads waiting for approval">${s.company.inbox.length}</span>`}</a>`)}</div>`)}</div>
       <button class="help-open ${helpOpen ? 'on' : ''}" onClick=${() => setHelpOpen(!helpOpen)} aria-expanded=${helpOpen}>Ask for help</button>
       <${DriveStatus} />
     </nav>

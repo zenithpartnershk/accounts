@@ -10,7 +10,8 @@ import { invoiceEmail, buildRawEmail, emailQueue } from '../core/email.js';
 import { dueReminders, reminderEmail } from '../core/reminders.js';
 import { invoicePdf } from './pdf.js';
 import { getRate } from './rates.js';
-import { readBill } from './billreader.js';
+import { readBill, askClaudeAboutFile, checkFile, claudeKey } from './billreader.js';
+import { READING_SCHEMA, readingPrompt } from '../core/confirm.js';
 import { toDraftBill } from '../core/billparse.js';
 import { resolveSupplier } from '../core/suggest.js';
 import { GOOGLE_CLIENT_ID } from '../config.js';
@@ -367,6 +368,34 @@ export async function importBill(file, onStage) {
     c.invoices.push(bill);
   });
   return bill.id;
+}
+
+// Keep an uploaded file in Drive, where it is connected. -> { attachments, note }
+async function keepFile(file, date, onStage) {
+  if (!drive.isSignedIn()) return { attachments: [], note: 'The original file was not kept, because Google Drive is not connected. Keep your own copy.' };
+  try {
+    onStage?.('Saving the file to Google Drive…');
+    const f = await drive.uploadBinary(await sync.attachmentsFolder(), `${date} ${file.name}`, file.type, file);
+    return { attachments: [{ fileId: f.id, name: file.name, mime: file.type }], note: '' };
+  } catch (e) {
+    return { attachments: [], note: `The original file could not be saved to Google Drive (${e.message}). Keep your own copy.` };
+  }
+}
+
+// Read any uploaded document. A bill becomes a draft bill; a transfer or payment confirmation
+// is kept in the inbox with what was read, for the user to approve as an entry.
+// -> { type: 'bill', id } | { type: 'inbox', id }
+export async function importUpload(file, onStage) {
+  checkFile(file);
+  // Telling documents apart needs Claude. Without a key every upload is read as a bill, on this device.
+  if (!claudeKey()) return { type: 'bill', id: await importBill(file, onStage), noKey: true };
+  onStage?.('Sending to Claude…');
+  const reading = await askClaudeAboutFile(file, READING_SCHEMA, readingPrompt(state.company));
+  if (reading.kind === 'bill') return { type: 'bill', id: await importBill(file, onStage) };
+  const kept = await keepFile(file, /^\d{4}-\d{2}-\d{2}$/.test(reading.date || '') ? reading.date : today(), onStage);
+  const item = { id: uid(), addedAt: new Date().toISOString(), fileName: file.name, attachments: kept.attachments, reading, ...(kept.note ? { fileNote: kept.note } : {}) };
+  await update((c) => { c.inbox.push(item); });
+  return { type: 'inbox', id: item.id };
 }
 
 // Open a bill's original file from Drive in a new tab.

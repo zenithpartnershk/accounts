@@ -12,7 +12,7 @@ import { LinesEditor, PaymentModal } from './invoices.js';
 import { AccountModal } from './lists.js';
 
 const isDone = (l) => l.matches?.length > 0;
-const lastBankRate = (c, cur) => (cur === c.settings.baseCurrency ? '1'
+export const lastBankRate = (c, cur) => (cur === c.settings.baseCurrency ? '1'
   : [...c.bankTxns].reverse().find((t) => bankCurrency(c, t.bankAccountId) === cur)?.rate
     || [...c.invoices].reverse().find((i) => i.currency === cur)?.rate || '');
 
@@ -254,13 +254,14 @@ function ReconcileCard({ line, cur }) {
 
 // ---- spend / receive money ----
 
-export function TxnModal({ bankAccountId, kind, id, onClose }) {
+// preset: { date, contactId, description, reference, amount, accountId, onSaved(co, txn) } fills a new entry, e.g. from an uploaded confirmation.
+export function TxnModal({ bankAccountId, kind, id, onClose, preset }) {
   const s = useStore();
   const c = s.company, S = base();
   const cur = bankCurrency(c, bankAccountId);
   const [t, setT] = useState(() => structuredClone(c.bankTxns.find((x) => x.id === id)) || {
-    id: uid(), kind, bankAccountId, date: today(), contactId: null, description: '', reference: '', rate: lastBankRate(c, cur),
-    taxMode: c.settings.taxRates.length ? 'inclusive' : 'none', lines: [{ description: '', qty: '1', unitPrice: 0, accountId: null, taxRateId: null }],
+    id: uid(), kind, bankAccountId, date: preset?.date || today(), contactId: preset?.contactId || null, description: preset?.description || '', reference: preset?.reference || '', rate: lastBankRate(c, cur),
+    taxMode: c.settings.taxRates.length && !preset ? 'inclusive' : 'none', lines: [{ description: preset?.description || '', qty: '1', unitPrice: preset?.amount || 0, accountId: preset?.accountId || null, taxRateId: null }],
   });
   const exists = c.bankTxns.some((x) => x.id === t.id);
   const first = useRef(null);
@@ -273,6 +274,7 @@ export function TxnModal({ bankAccountId, kind, id, onClose }) {
       if (i >= 0) checkLock(co, co.bankTxns[i].date);
       validateBankTxn(co, next);
       if (i >= 0) co.bankTxns[i] = next; else co.bankTxns.push(next);
+      preset?.onSaved?.(co, next);
     });
     onClose();
   }, 'Saved');
@@ -295,18 +297,22 @@ export function TxnModal({ bankAccountId, kind, id, onClose }) {
   <//>`;
 }
 
-export function TransferModal({ fromId, onClose }) {
+// preset: { date, fromAccountId, toAccountId, fromAmount, toAmount, description, onSaved(co, transfer) }.
+export function TransferModal({ fromId, onClose, preset }) {
   const s = useStore();
   const c = s.company, S = base();
   const banks = bankAccounts();
-  const [t, setT] = useState({ date: today(), fromAccountId: fromId || banks[0]?.id, toAccountId: banks.find((b) => b.id !== (fromId || banks[0]?.id))?.id, fromAmount: 0, toAmount: 0, rate: '', description: '' });
+  const [t, setT] = useState(() => {
+    const from = preset?.fromAccountId || fromId || banks[0]?.id;
+    return { date: preset?.date || today(), fromAccountId: from, toAccountId: preset?.toAccountId || banks.find((b) => b.id !== from)?.id, fromAmount: preset?.fromAmount || 0, toAmount: preset?.toAmount || 0, rate: '', description: preset?.description || '' };
+  });
   const A = bankCurrency(c, t.fromAccountId), B = bankCurrency(c, t.toAccountId);
   const live = useLiveRate({ from: A, to: S, date: t.date, enabled: A !== S && B !== S }, (rate) => setT((tt) => ({ ...tt, rate })));
   const save = () => act(async () => {
     const toAmount = A === B ? t.fromAmount : t.toAmount;
     const baseAmount = A === S ? t.fromAmount : B === S ? toAmount : convert(t.fromAmount, A, S, t.rate || '0');
     const next = { id: uid(), date: t.date, description: t.description, fromAccountId: t.fromAccountId, toAccountId: t.toAccountId, fromAmount: t.fromAmount, toAmount, baseAmount };
-    await update((co) => { validateTransfer(co, next); co.transfers.push(next); });
+    await update((co) => { validateTransfer(co, next); co.transfers.push(next); preset?.onSaved?.(co, next); });
     onClose();
   }, 'Transfer saved');
   const opt = (b) => html`<option value=${b.id}>${b.name} (${b.currency || S})</option>`;

@@ -42,6 +42,7 @@ Invoices (money customers owe)
 Bills (money owed to suppliers)
 - Bills > New bill works like an invoice, with expense accounts on the lines.
 - Bills > Upload bill reads a PDF or photo into a draft bill. A banner on the draft lists what to check. Nothing is approved automatically. With an Anthropic API key saved in Settings the file is read by Claude (reads every line and picks accounts); without one it is read on the device (reads supplier, number, dates and the total only, and is weak on photos).
+- Uploads (in the menu under Dashboard) takes bills and transfer or payment confirmations in one place: press Upload documents or drop files on the page, several at once if wanted. It needs an Anthropic API key for confirmations; without one every upload is read as a bill on the device. Claude reads each file and decides what it is. A bill becomes a draft bill, the same as Bills > Upload bill. A confirmation (a bank or Wise transfer receipt, a remittance advice, a payment screenshot) is listed under "Confirmations waiting for approval" with what was read and a proposed entry: Pay a bill, Record a payment on an invoice, Transfer between your accounts, Spend money or Receive money. It picks a bill or invoice only when one clearly fits (same amount, or name and number); otherwise it offers spend or receive money and lists the possible matches to choose from. "Before you approve" lists anything to compare with the document. The user can change what to do, which bill or invoice, and the bank accounts, then presses Review and approve, which opens the usual payment, spend, receive or transfer form filled in. Nothing is entered until Save is pressed there. A fee shown on the confirmation in the bank account's currency is entered as its own spend money line to the bank fees account when the box is ticked. Discard removes an upload from the list (Undo puts it back). The file is kept in Drive when Drive is connected.
 - If the supplier is new and was read clearly, a contact is created automatically (with email and address when Claude read them) and the banner says so. If the name is unclear or close to an existing contact, nothing is created and the banner offers the choices.
 - If Google Drive is connected, the original file is saved in Drive and linked on the bill.
 
@@ -100,7 +101,7 @@ Settings
 - Lock date: nothing dated on or before it can be added, changed or deleted. Set it after closing a period.
 - Invoice email subject and message, with words in [brackets] filled in, and whether the invoice is attached as a PDF or placed in the email.
 - Google client ID and Drive / Gmail connection (setup steps are in docs/SETUP.md in the project). The client ID can also be pasted on the Companies page, so a new device needs no company first.
-- Anthropic API key, used for reading uploaded bills and for this helper. It is stored in this browser only.
+- Anthropic API key, used for reading uploaded bills and confirmations and for this helper. It is stored in this browser only.
 
 This helper
 - Opens from "Ask for help" in the left rail. Books access is a per-company choice shown in the panel: off means only how-to answers; on means the helper may read (never change) that company's books to review them. The link under the question box switches it.
